@@ -93,7 +93,7 @@ func (b *Bundle) set(raw []byte) error {
 		return bundleError("%s: %v", manifest.BundleManifest, err)
 	}
 
-	if len(m.Options) > 0 {
+	if len(m.Options) > 0 || len(m.Screens) > 0 {
 		if err := checkOptionCaptures(m); err != nil {
 			return err
 		}
@@ -112,9 +112,20 @@ func (b *Bundle) set(raw []byte) error {
 // Parse already enforces unique capture slots and declared option IDs. With
 // every slot in the studio's matrix, the count proves no preview is missing.
 func checkOptionCaptures(m *manifest.Manifest) error {
-	want := (1 + len(m.Options)) * len(capture.Viewports) * len(capture.Themes)
+	sides := 1 + len(m.Options)
+	if len(m.Screens) > 0 {
+		sides = 0
+		for _, s := range m.Screens {
+			sides += 1 + max(1, len(s.Options))
+		}
+	}
+
+	want := sides * len(capture.Viewports) * len(capture.Themes)
 	if len(m.Captures) != want {
-		return bundleError("expected %d captures covering the shared before and every option; capture again", want)
+		return bundleError(
+			"expected %d captures covering before and every after design of each screen; capture again",
+			want,
+		)
 	}
 
 	for i, c := range m.Captures {

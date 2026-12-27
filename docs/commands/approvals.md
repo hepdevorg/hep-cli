@@ -152,6 +152,29 @@ capture the implementation with the **same ID** (`hep approvals capture --id che
 in this example), using `--after` instead of `--options`. Propose that new revision for
 approval. A different proposal leaves the linked design blocking the pull request.
 
+When **several screens** change together, put them in one proposal: start each with `--screen` and a
+short ID. The flags after it describe it: `--label`, `--before` and `--after`, and optionally
+`--description`, `--mockup-before` and `--mockup-after`. A screen with designs to choose from takes
+`--option` in place of `--after`:
+
+```sh
+hep approvals capture --id shorter-checkout --title "A shorter way to buy" \
+  --summary "The basket shows the full price; pick a checkout" --harness omp --rationale "People left halfway" \
+  --covered web --out ./screens-bundle \
+  --screen basket --label "Basket" \
+    --before http://127.0.0.1:4317/basket --after http://127.0.0.1:4318/basket \
+  --screen checkout --label "Checkout" --before http://127.0.0.1:4317/checkout \
+    --option A --label "One page" --after http://127.0.0.1:4318/checkout-one \
+    --option B --label "Two steps" --after http://127.0.0.1:4318/checkout-two
+```
+
+Use 2–12 screens, in the order to review them. The reviewer approves or requests changes on each and
+sends once. The proposal is approved only when every screen is; one that needs changes sends it back,
+and rejecting one rejects it. The comment you read says what was decided on each screen, and
+`approved_screens` in JSON names the design chosen. When you propose again, keep every screen: the
+ones they approved stay approved while their pictures are the same. As with one design choice, `wait` exits 0
+without checking local code when a screen had designs; then capture the implementation without them.
+
 `propose` reads a capture bundle (`manifest.json` and `artifacts/sha256/<hex>`), checks every
 artifact against its address, uploads the ones the api lacks and submits the revision.
 `--policy` binds the manifest to a policy, which rewrites `manifest.json` (a new revision).

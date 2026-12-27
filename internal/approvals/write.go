@@ -185,13 +185,17 @@ func (w *BundleWriter) put(r io.Reader) (string, error) {
 // extension within its media type's size cap, at a path the viewer can serve,
 // and index.html as the entry and only HTML file. The entry gets hep's helper
 // (capture.MockupHelper), so a person can point at the mockup in the review.
-func (w *BundleWriter) PutMockup(dir, side, optionID string) (mockup manifest.Mockup, err error) {
-	mockup = manifest.Mockup{Side: side, OptionID: optionID, Name: side, Entry: "index.html"}
+func (w *BundleWriter) PutMockup(dir, side, screenID, optionID string) (mockup manifest.Mockup, err error) {
+	mockup = manifest.Mockup{Side: side, ScreenID: screenID, OptionID: optionID, Name: side, Entry: "index.html"}
 	prefix := mockup.ViewPrefix()
 
 	source := "--mockup-" + side
 	if optionID != "" {
 		source = "option " + optionID + " (mockup_after)"
+	}
+
+	if screenID != "" {
+		source += " of screen " + screenID
 	}
 
 	src, err := os.OpenRoot(dir)

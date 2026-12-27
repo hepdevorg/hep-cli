@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -607,13 +608,19 @@ func (r *approvalsRun) writeRevision(text *strings.Builder, id string, view *hep
 		fmt.Fprintf(text, "Previously approved option: %s\n", gateway.Clean(view.PreviouslyApprovedOptionID, 32))
 	}
 
-	writeDecisions(text, view.WinningOptionID, view.Decisions)
+	writeDecisions(text, view.WinningOptionID, view.ApprovedScreens, view.Decisions)
 	fmt.Fprintf(text, "Review: %s\n", r.consoleURL(id, revision))
 }
 
-func writeDecisions(text *strings.Builder, winner string, decisions []hepa.Decision) {
+func writeDecisions(text *strings.Builder, winner string, screens []hepa.ScreenDecision, decisions []hepa.Decision) {
 	if winner != "" {
 		fmt.Fprintf(text, "Winning option: %s\n", gateway.Clean(winner, 32))
+	}
+
+	for _, s := range screens {
+		if s.OptionID != "" {
+			fmt.Fprintf(text, "Chosen design of %s: %s\n", gateway.Clean(s.ID, 32), gateway.Clean(s.OptionID, 32))
+		}
 	}
 
 	for _, d := range decisions {
@@ -640,10 +647,12 @@ type waitReport struct {
 	Verdict    string `json:"verdict"`
 	Outcome    string `json:"outcome"`
 	// EvidenceState is the revision's evidence once decided ("intact").
-	EvidenceState   string                `json:"evidence_state,omitempty"`
-	ConsoleURL      string                `json:"console_url"`
-	Decisions       []hepa.Decision       `json:"decisions"`
-	WinningOptionID string                `json:"winning_option_id,omitempty"`
+	EvidenceState   string          `json:"evidence_state,omitempty"`
+	ConsoleURL      string          `json:"console_url"`
+	Decisions       []hepa.Decision `json:"decisions"`
+	WinningOptionID string          `json:"winning_option_id,omitempty"`
+	// ApprovedScreens name the design chosen of each screen, when one has several.
+	ApprovedScreens []hepa.ScreenDecision `json:"approved_screens,omitempty"`
 	Stale           []approvals.StalePath `json:"stale"`
 	Head            string                `json:"head,omitempty"`
 	Superseded      bool                  `json:"superseded"`
@@ -660,7 +669,7 @@ func approvalsWaitCommand(env *Env, envName *string) *cobra.Command {
 		Use:   "wait ID --revision R",
 		Short: "Wait for a decision on one revision; exit 0 approved, 7 timeout, 8 rejected, 9 stale capture",
 		Long: "Wait until the revision's verdict leaves pending, another revision supersedes it, or --timeout " +
-			"passes. An approved design choice reports the winning option, not approval to merge code. " +
+			"passes. An approved design choice reports the winning option (or the design chosen of each screen), not approval to merge code. " +
 			"Other approvals are checked against the local HEAD as `hep approvals check` does: a covered path " +
 			"that changed since capture exits 9 (stale_capture). Exit 0 approved, 7 still pending, 8 changes " +
 			"requested, superseded, withdrawn or invalidated (with the reviewers' comments).",
@@ -787,6 +796,12 @@ func (r *approvalsRun) decided(ctx context.Context, report *waitReport) error {
 		return nil
 	}
 
+	if slices.ContainsFunc(view.ApprovedScreens, func(s hepa.ScreenDecision) bool { return s.OptionID != "" }) {
+		report.ApprovedScreens, report.Outcome = view.ApprovedScreens, outcomeApproved
+
+		return nil
+	}
+
 	gate, err := r.client.Gate(ctx, report.ProposalID)
 	if err != nil {
 		return apiError(err)
@@ -873,7 +888,7 @@ func (r *approvalsRun) printWait(report waitReport) error {
 	var text strings.Builder
 
 	fmt.Fprintf(&text, "%s revision %s: %s\n", report.ProposalID, report.Revision, waitMessage(report))
-	writeDecisions(&text, report.WinningOptionID, report.Decisions)
+	writeDecisions(&text, report.WinningOptionID, report.ApprovedScreens, report.Decisions)
 	writeStale(&text, report.Stale)
 	fmt.Fprintf(&text, "Review: %s\n", report.ConsoleURL)
 
@@ -890,7 +905,7 @@ func waitMessage(report waitReport) string {
 		return "still pending; a reviewer decides in the console"
 	case report.Outcome == outcomeStale:
 		return "approved, but the capture is stale: covered paths changed since; capture and propose again"
-	case report.WinningOptionID != "":
+	case report.WinningOptionID != "" || len(report.ApprovedScreens) != 0:
 		return "design approved, not code"
 	case report.Outcome == outcomeApproved:
 		return "approved"

@@ -62,6 +62,7 @@ type (
 		Source      Source     `json:"source"`
 		Diff        *Diff      `json:"diff,omitempty"`
 		Options     []Option   `json:"options,omitempty"`
+		Screens     []Screen   `json:"screens,omitempty"`
 		Captures    []Capture  `json:"captures"`
 		Mockups     []Mockup   `json:"mockups,omitempty"`
 		CaptureEnv  CaptureEnv `json:"capture_env"`
@@ -96,10 +97,21 @@ type (
 		Description string `json:"description,omitempty"`
 	}
 
+	// Screen is one of several screens a revision changes, in review order.
+	// Each has its own evidence, both sides, and is decided on its own; with
+	// options, an approval of it chooses one of its designs.
+	Screen struct {
+		ID          string   `json:"id"`
+		Label       string   `json:"label"`
+		Description string   `json:"description,omitempty"`
+		Options     []Option `json:"options,omitempty"`
+	}
+
 	// Capture is one screenshot of one side at one viewport and theme.
 	Capture struct {
 		Side     string `json:"side"`
 		OptionID string `json:"option_id,omitempty"`
+		ScreenID string `json:"screen_id,omitempty"`
 		Viewport string `json:"viewport"`
 		Theme    string `json:"theme"`
 		Width    int    `json:"width"`
@@ -115,6 +127,7 @@ type (
 	Mockup struct {
 		Side     string       `json:"side"`
 		OptionID string       `json:"option_id,omitempty"`
+		ScreenID string       `json:"screen_id,omitempty"`
 		Name     string       `json:"name"`
 		Entry    string       `json:"entry"`
 		Files    []MockupFile `json:"files"`
@@ -135,13 +148,14 @@ type (
 	}
 
 	// EvidenceEntry is one element of the evidence digest's list. Only
-	// option_id is optional. A capture has role "capture" and an empty
+	// option_id and screen_id are optional. A capture has role "capture" and an empty
 	// path; a mockup file has role "mockup", an empty viewport and theme,
 	// and the path "<mockup name>/<file path>".
 	EvidenceEntry struct {
 		Role     string `json:"role"`
 		Side     string `json:"side"`
 		OptionID string `json:"option_id,omitempty"`
+		ScreenID string `json:"screen_id,omitempty"`
 		Viewport string `json:"viewport"`
 		Theme    string `json:"theme"`
 		Path     string `json:"path"`
@@ -187,7 +201,7 @@ func Canonical(raw []byte) (canonical []byte, revision string, err error) {
 }
 
 // Evidence returns the evidence digest's entries in their canonical order:
-// ascending by role, side, option ID, viewport, theme, path, then artifact, comparing
+// ascending by role, side, option ID, screen ID, viewport, theme, path, then artifact, comparing
 // bytes.
 func (m *Manifest) Evidence() []EvidenceEntry {
 	n := len(m.Captures)
@@ -199,7 +213,12 @@ func (m *Manifest) Evidence() []EvidenceEntry {
 
 	for _, c := range m.Captures {
 		entries = append(entries, EvidenceEntry{
-			Role: RoleCapture, Side: c.Side, OptionID: c.OptionID, Viewport: c.Viewport, Theme: c.Theme,
+			Role:     RoleCapture,
+			Side:     c.Side,
+			OptionID: c.OptionID,
+			ScreenID: c.ScreenID,
+			Viewport: c.Viewport,
+			Theme:    c.Theme,
 			Artifact: c.Artifact,
 		})
 	}
@@ -207,7 +226,7 @@ func (m *Manifest) Evidence() []EvidenceEntry {
 	for _, mockup := range m.Mockups {
 		for _, f := range mockup.Files {
 			entries = append(entries, EvidenceEntry{
-				Role: RoleMockup, Side: mockup.Side, OptionID: mockup.OptionID,
+				Role: RoleMockup, Side: mockup.Side, OptionID: mockup.OptionID, ScreenID: mockup.ScreenID,
 				Path: mockup.Name + "/" + f.Path, Artifact: f.Artifact, Entry: f.Path == mockup.Entry,
 			})
 		}
@@ -218,6 +237,7 @@ func (m *Manifest) Evidence() []EvidenceEntry {
 			{a.Role, b.Role},
 			{a.Side, b.Side},
 			{a.OptionID, b.OptionID},
+			{a.ScreenID, b.ScreenID},
 			{a.Viewport, b.Viewport},
 			{a.Theme, b.Theme},
 			{a.Path, b.Path},
@@ -286,20 +306,55 @@ func BundleArtifactPath(sha256Hex string) string { return "artifacts/sha256/" + 
 
 // ViewPath is the path of this capture on the user content host.
 func (c *Capture) ViewPath() string {
-	return "captures/" + evidenceSide(c.Side, c.OptionID) + "/" + c.Viewport + "/" + c.Theme + ".png"
+	return "captures/" + evidenceSide(c.Side, c.ScreenID, c.OptionID) + "/" + c.Viewport + "/" + c.Theme + ".png"
 }
 
 // ViewPrefix scopes a viewing grant to this mockup's files.
 func (m *Mockup) ViewPrefix() string {
-	return "mockups/" + evidenceSide(m.Side, m.OptionID) + "/" + m.Name + "/"
+	return "mockups/" + evidenceSide(m.Side, m.ScreenID, m.OptionID) + "/" + m.Name + "/"
 }
 
-func evidenceSide(side, id string) string {
-	if id == "" {
-		return side
+func evidenceSide(side, screen, option string) string {
+	if screen != "" {
+		side += "/" + screen
 	}
 
-	return side + "/" + id
+	if option != "" {
+		side += "/" + option
+	}
+
+	return side
+}
+
+// ScreenEvidence is what a reviewer of one screen saw, for its design option
+// ("" for a screen without several): the screen's entries of Evidence.
+func (m *Manifest) ScreenEvidence(screen, option string) []EvidenceEntry {
+	return slices.DeleteFunc(m.Evidence(), func(e EvidenceEntry) bool {
+		return e.ScreenID != screen || e.Side == SideAfter && e.OptionID != option
+	})
+}
+
+// HasDesign reports whether screen exists and option is one of its designs,
+// or "" when it has only one.
+func (m *Manifest) HasDesign(screen, option string) bool {
+	for _, s := range m.Screens {
+		if s.ID != screen {
+			continue
+		}
+
+		if len(s.Options) == 0 {
+			return option == ""
+		}
+
+		return slices.ContainsFunc(s.Options, func(o Option) bool { return o.ID == option })
+	}
+
+	return false
+}
+
+// HasChoice reports whether an approval of this revision chooses a design.
+func (m *Manifest) HasChoice() bool {
+	return len(m.Options) != 0 || slices.ContainsFunc(m.Screens, func(s Screen) bool { return len(s.Options) != 0 })
 }
 
 // Validate checks the structure every hepa.manifest/v1 document must have.
@@ -331,6 +386,14 @@ func (m *Manifest) Validate() error {
 	}
 
 	optionsErr := ValidateOptions(m.Options)
+	if optionsErr == nil {
+		optionsErr = ValidateScreens(m.Screens)
+	}
+
+	if optionsErr == nil && m.Options != nil && m.Screens != nil {
+		optionsErr = fmt.Errorf("%w: options belong to a screen when there are screens", ErrInvalid)
+	}
+
 	if optionsErr != nil {
 		fail("%s", strings.TrimPrefix(optionsErr.Error(), ErrInvalid.Error()+": "))
 	}
@@ -448,8 +511,7 @@ func ValidateOptions(options []Option) error {
 			return fmt.Errorf("%w: options[%d].id must match %s", ErrInvalid, i, optionID)
 		}
 
-		if opt.Label == "" || opt.Label != strings.TrimSpace(opt.Label) || len(opt.Label) > 80 ||
-			!utf8.ValidString(opt.Label) || strings.ContainsRune(opt.Label, 0) {
+		if !validLabel(opt.Label) {
 			return fmt.Errorf(
 				"%w: options[%d].label must be trimmed text of 1 to 80 UTF-8 bytes without NUL",
 				ErrInvalid,
@@ -457,14 +519,60 @@ func ValidateOptions(options []Option) error {
 			)
 		}
 
-		if len(opt.Description) > 512 || !utf8.ValidString(opt.Description) ||
-			strings.ContainsRune(opt.Description, 0) {
+		if !validDescription(opt.Description) {
 			return fmt.Errorf("%w: options[%d].description must be at most 512 UTF-8 bytes without NUL", ErrInvalid, i)
 		}
 
 		for _, previous := range options[:i] {
 			if opt.ID == previous.ID || strings.EqualFold(opt.Label, previous.Label) {
 				return fmt.Errorf("%w: options[%d] repeats an option ID or label", ErrInvalid, i)
+			}
+		}
+	}
+
+	return nil
+}
+
+func validLabel(s string) bool {
+	return s != "" && s == strings.TrimSpace(s) && len(s) <= 80 && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+func validDescription(s string) bool {
+	return len(s) <= 512 && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+// MaxScreens bounds the screens of one revision.
+const MaxScreens = 12
+
+// ValidateScreens checks the ordered screens before evidence is collected.
+// A nil slice means a revision of one screen.
+func ValidateScreens(screens []Screen) error {
+	if screens == nil {
+		return nil
+	}
+
+	if len(screens) < 2 || len(screens) > MaxScreens {
+		return fmt.Errorf("%w: screens must contain 2 to %d screens", ErrInvalid, MaxScreens)
+	}
+
+	for i, s := range screens {
+		switch {
+		case !IsOptionID(s.ID):
+			return fmt.Errorf("%w: screens[%d].id must match %s", ErrInvalid, i, optionID)
+		case !validLabel(s.Label):
+			return fmt.Errorf("%w: screens[%d].label must be trimmed text of 1 to 80 UTF-8 bytes without NUL",
+				ErrInvalid, i)
+		case !validDescription(s.Description):
+			return fmt.Errorf("%w: screens[%d].description must be at most 512 UTF-8 bytes without NUL", ErrInvalid, i)
+		}
+
+		if err := ValidateOptions(s.Options); err != nil {
+			return fmt.Errorf("%w (screen %s)", err, s.ID)
+		}
+
+		for _, previous := range screens[:i] {
+			if s.ID == previous.ID || strings.EqualFold(s.Label, previous.Label) {
+				return fmt.Errorf("%w: screens[%d] repeats a screen ID or label", ErrInvalid, i)
 			}
 		}
 	}
@@ -483,7 +591,19 @@ func (m *Manifest) HasOption(id string) bool {
 	return false
 }
 
-func (m *Manifest) validAssociation(side, id string) bool {
+func (m *Manifest) validAssociation(side, screen, id string) bool {
+	if len(m.Screens) != 0 {
+		if side == SideAfter {
+			return m.HasDesign(screen, id)
+		}
+
+		return id == "" && slices.ContainsFunc(m.Screens, func(s Screen) bool { return s.ID == screen })
+	}
+
+	if screen != "" {
+		return false
+	}
+
 	if side == SideAfter && len(m.Options) != 0 {
 		return m.HasOption(id)
 	}
@@ -492,15 +612,18 @@ func (m *Manifest) validAssociation(side, id string) bool {
 }
 
 func (m *Manifest) validateCaptures(fail func(string, ...any)) {
-	seen := make(map[[4]string]struct{}, len(m.Captures))
+	seen := make(map[[5]string]struct{}, len(m.Captures))
 
 	for i, c := range m.Captures {
 		if !isSide(c.Side) {
 			fail("captures[%d].side must be before or after", i)
 		}
 
-		if !m.validAssociation(c.Side, c.OptionID) {
-			fail("captures[%d].option_id must name a declared option only on its after evidence", i)
+		if !m.validAssociation(c.Side, c.ScreenID, c.OptionID) {
+			fail(
+				"captures[%d].screen_id must name a declared screen, and .option_id a declared option only on its after evidence",
+				i,
+			)
 		}
 
 		if c.Viewport == "" || c.Theme == "" {
@@ -519,9 +642,9 @@ func (m *Manifest) validateCaptures(fail func(string, ...any)) {
 			fail("captures[%d].parts must be sha256:<64 lowercase hex>", i)
 		}
 
-		key := [4]string{c.Side, c.OptionID, c.Viewport, c.Theme}
+		key := [5]string{c.Side, c.ScreenID, c.OptionID, c.Viewport, c.Theme}
 		if _, dup := seen[key]; dup {
-			fail("captures[%d] repeats side, option, viewport and theme", i)
+			fail("captures[%d] repeats side, screen, option, viewport and theme", i)
 		}
 
 		seen[key] = struct{}{}
@@ -529,24 +652,27 @@ func (m *Manifest) validateCaptures(fail func(string, ...any)) {
 }
 
 func (m *Manifest) validateMockups(fail func(string, ...any)) {
-	names := make(map[[2]string]struct{}, len(m.Mockups))
+	names := make(map[[3]string]struct{}, len(m.Mockups))
 
 	for i, mockup := range m.Mockups {
 		if !isSide(mockup.Side) {
 			fail("mockups[%d].side must be before or after", i)
 		}
 
-		if !m.validAssociation(mockup.Side, mockup.OptionID) {
-			fail("mockups[%d].option_id must name a declared option only on its after evidence", i)
+		if !m.validAssociation(mockup.Side, mockup.ScreenID, mockup.OptionID) {
+			fail(
+				"mockups[%d].screen_id must name a declared screen, and .option_id a declared option only on its after evidence",
+				i,
+			)
 		}
 
 		if mockup.Name == "" || strings.ContainsAny(mockup.Name, "/\\") {
 			fail("mockups[%d].name must be a non-empty name without slashes", i)
 		}
 
-		key := [2]string{mockup.Side, mockup.Name}
-		if len(m.Options) != 0 {
-			key[1] = mockup.OptionID
+		key := [3]string{mockup.Side, mockup.ScreenID, mockup.Name}
+		if m.HasChoice() {
+			key[2] = mockup.OptionID
 		}
 
 		if _, dup := names[key]; dup {

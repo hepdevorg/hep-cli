@@ -181,7 +181,7 @@ func TestApprovalsCaptureLetteredOptionsRefuses(t *testing.T) {
 		}, "at most 6"},
 		"no label":                  {append(slices.Clone(one), "--option", "B", "--after", b), "--option"},
 		"no preview":                {append(slices.Clone(one), "--option", "B", "--label", "Second"), "after for b"},
-		"a label before any option": {append([]string{"--label", "First"}, two...), "describes the --option before it"},
+		"a label before any option": {append([]string{"--label", "First"}, two...), "describes the --option or --screen before it"},
 		"a preview before any":      {append([]string{"--after", "http://secret@localhost"}, two...), "go after the --option"},
 		"two previews for a design": {append(slices.Clone(two), "--after", "http://secret@localhost"), "twice for option B"},
 		"a file as well":            {append(slices.Clone(two), "--options", "options.json"), "use one of them"},

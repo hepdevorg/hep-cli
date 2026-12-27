@@ -45,19 +45,21 @@ type captureFlags struct {
 
 // choice reports whether the capture offers several designs.
 func (flags *captureFlags) choice() bool {
-	return flags.options != "" || len(flags.designs.designs) != 0
+	return flags.options != "" || len(flags.designs.designs) != 0 || slices.ContainsFunc(flags.designs.screens,
+		func(s screenPreview) bool { return len(s.designs) != 0 })
 }
 
 // Each preview supplies four captures and optionally one interactive mockup.
 // Only the option metadata and artifact associations go into the manifest.
 type capturePreview struct {
-	url                    *url.URL
-	side, optionID, mockup string
+	url                              *url.URL
+	side, screenID, optionID, mockup string
 }
 
 type capturePlan struct {
 	previews []capturePreview
 	options  []manifest.Option
+	screens  []manifest.Screen
 }
 
 // captureReport is what capture prints.
@@ -75,12 +77,14 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 
 	command := &cobra.Command{
 		Use:   "capture",
-		Short: "Capture a visual change or named design options into a local bundle",
+		Short: "Capture a visual change, several screens or named design options into a local bundle",
 		Long: "Render the before and after previews (desktop 1440x1000 and mobile 390x844, light and dark) in " +
 			"your installed Chrome or Chromium (" + chromeVariable + " names another; Chrome " +
 			strconv.Itoa(capture.MinChromeMajor) + " or later) and write a bundle that `hep approvals propose` " +
 			"submits. Use --after for one change. For a design choice, give each design with --option A --label … " +
-			"--after …, --option B …, or all of them in a file with --options. " +
+			"--after …, --option B …, or all of them in a file with --options. When several screens change together, give each with " +
+			"--screen basket --label … --before … --after …, --screen checkout …; the reviewer approves or sends back " +
+			"each, and all of them must be approved. Designs of one screen go after it with --option. " +
 			"Every preview must use a loopback URL whose server answers GET " + capture.BuildProofPath +
 			` with {"commit": "<full commit ID, 40 or 64 hex>"}. The before preview names a commit in the local repository; ` +
 			"every after preview must name HEAD. Pages may load nothing but loopback URLs, without redirects. The covered " +
@@ -106,8 +110,7 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 	f.StringVar(&flags.id, "id", "", "The proposal id (lowercase letters, digits and dashes)")
 	f.StringVar(&flags.title, "title", "", "The proposal's title")
 	f.StringVar(&flags.kind, "type", manifest.TypeVisual, "The proposal type: visual")
-	f.StringVar(&flags.before, "before", "", "The loopback URL of the preview before the change")
-	flags.designs.register(f, &flags.after, &flags.mockupAfter)
+	flags.designs.register(f, &flags.before, &flags.after, &flags.mockupBefore, &flags.mockupAfter)
 	f.StringVar(&flags.options, "options", "", "JSON file, in place of --option: 2–6 ordered options with id, label, "+
 		"after (loopback URL), optional description and mockup_after (directory relative to the file)")
 	f.StringVar(&flags.summary, "summary", "", "What the reviewer will see and what to check, in plain language "+
@@ -116,12 +119,6 @@ func approvalsCaptureCommand(env *Env, envName *string) *cobra.Command {
 	f.StringVar(&flags.rationale, "rationale", "",
 		"Why it changes, in a sentence or two (for example, the feedback it answers)")
 	f.StringVar(&flags.harness, "harness", "", "Required submitting harness ID (e.g. omp)")
-	f.StringVar(
-		&flags.mockupBefore,
-		"mockup-before",
-		"",
-		"A static mockup of the before side (a directory with index.html)",
-	)
 	f.StringSliceVar(&flags.covered, "covered", nil,
 		"Repository paths the approval is bound to: each path of the repository's rule (default: the whole repository)")
 	f.StringVar(&flags.out, "out", "", "A new bundle directory (default: under ~/.cache/hep/approvals)")
@@ -142,6 +139,10 @@ func (flags *captureFlags) validate(cmd *cobra.Command) error {
 		return exit.New(exit.Usage, fmt.Sprintf("--title is required (at most %d bytes)", maxTitle))
 	case strings.TrimSpace(flags.rationale) == "" || len(flags.rationale) > maxProse:
 		return exit.New(exit.Usage, fmt.Sprintf("--rationale is required (at most %d bytes)", maxProse))
+	case len(flags.designs.screens) != 0 && (flags.options != "" || flags.before != "" || flags.after != "" ||
+		flags.mockupBefore != "" || flags.mockupAfter != ""):
+		return exit.New(exit.Usage, "with --screen, every --before, --after, mockup and --option goes after the "+
+			"screen it belongs to, and --options cannot be used")
 	case cmd.Flags().Changed("options") && flags.options == "":
 		return exit.New(exit.Usage, "--options requires a JSON file")
 	case flags.options != "" && len(flags.designs.designs) != 0:
@@ -187,6 +188,10 @@ func previewURL(raw, source string) (*url.URL, error) {
 func (flags *captureFlags) plan(env *Env) (capturePlan, error) {
 	var plan capturePlan
 
+	if len(flags.designs.screens) != 0 {
+		return flags.planScreens()
+	}
+
 	before, err := previewURL(flags.before, "--before")
 	if err != nil {
 		return plan, err
@@ -231,6 +236,60 @@ func (flags *captureFlags) plan(env *Env) (capturePlan, error) {
 		plan.previews = append(plan.previews, capturePreview{
 			url: after, side: manifest.SideAfter, optionID: choice.ID, mockup: choice.MockupAfter,
 		})
+	}
+
+	return plan, nil
+}
+
+// planScreens previews every screen: before, then after or each design.
+func (flags *captureFlags) planScreens() (capturePlan, error) {
+	var plan capturePlan
+
+	for _, screen := range flags.designs.screens {
+		before, err := previewURL(screen.before, "--before of screen "+screen.ID)
+		if err != nil {
+			return plan, err
+		}
+
+		plan.previews = append(plan.previews, capturePreview{
+			url: before, side: manifest.SideBefore, screenID: screen.ID, mockup: screen.mockupBefore,
+		})
+
+		if len(screen.designs) == 0 {
+			after, err := previewURL(screen.after, "--after of screen "+screen.ID)
+			if err != nil {
+				return plan, err
+			}
+
+			plan.previews = append(plan.previews, capturePreview{
+				url: after, side: manifest.SideAfter, screenID: screen.ID, mockup: screen.mockupAfter,
+			})
+		} else if screen.after != "" || screen.mockupAfter != "" {
+			return plan, exit.New(exit.Usage, "--after and --mockup-after of screen "+screen.ID+
+				" go after the --option they belong to")
+		}
+
+		for _, design := range screen.designs {
+			after, err := previewURL(design.After, "--after of option "+design.ID+" of screen "+screen.ID)
+			if err != nil {
+				return plan, err
+			}
+
+			screen.Options = append(screen.Options, design.Option)
+			plan.previews = append(plan.previews, capturePreview{
+				url:      after,
+				side:     manifest.SideAfter,
+				screenID: screen.ID,
+				optionID: design.ID,
+				mockup:   design.MockupAfter,
+			})
+		}
+
+		plan.screens = append(plan.screens, screen.Screen)
+	}
+
+	if err := manifest.ValidateScreens(plan.screens); err != nil {
+		return plan, exit.With(exit.Usage, fmt.Errorf("--screen: %w", err))
 	}
 
 	return plan, nil
@@ -372,7 +431,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 		Schema: manifest.Schema, WorkspaceID: workspace, ProposalID: flags.id, Type: manifest.TypeVisual,
 		Title: flags.title, Summary: flags.summary, Rationale: flags.rationale, Harness: flags.harness,
 		Source:  manifest.Source{Repository: repository, Base: base, Commit: head, Covered: covered},
-		Options: plan.options,
+		Options: plan.options, Screens: plan.screens,
 	}
 
 	if m.CaptureEnv.Browser, m.Captures, err = run.render(ctx, writer, plan.previews); err != nil {
@@ -386,7 +445,7 @@ func runCapture(env *Env, cmd *cobra.Command, envName string, flags captureFlags
 			continue
 		}
 
-		mockup, err := writer.PutMockup(run.abs(preview.mockup), preview.side, preview.optionID)
+		mockup, err := writer.PutMockup(run.abs(preview.mockup), preview.side, preview.screenID, preview.optionID)
 		if err != nil {
 			return bundleError(err)
 		}
@@ -484,6 +543,10 @@ func (r *approvalsRun) checkProofs(ctx context.Context, previews []capturePrevie
 				source = "option " + preview.optionID
 			}
 
+			if preview.screenID != "" {
+				source += " of screen " + preview.screenID
+			}
+
 			return "", exit.New(exit.Blocked, fmt.Sprintf(
 				"the %s preview serves commit %s, not HEAD %s: rebuild and restart it from HEAD", source, commit, head))
 		}
@@ -509,6 +572,9 @@ func (r *approvalsRun) render(
 		for _, theme := range capture.Themes {
 			for _, preview := range previews {
 				side := preview.side
+				if preview.screenID != "" {
+					side = preview.screenID + " " + side
+				}
 
 				shot, err := browser.Shoot(ctx, preview.url, viewport, theme)
 				if err != nil {
@@ -532,8 +598,15 @@ func (r *approvalsRun) render(
 				}
 
 				captures = append(captures, manifest.Capture{
-					Side: side, Viewport: viewport.Name, Theme: theme, Width: viewport.Width, Height: viewport.Height,
-					Artifact: ref, Parts: parts, OptionID: preview.optionID,
+					Side:     preview.side,
+					Viewport: viewport.Name,
+					Theme:    theme,
+					Width:    viewport.Width,
+					Height:   viewport.Height,
+					Artifact: ref,
+					Parts:    parts,
+					OptionID: preview.optionID,
+					ScreenID: preview.screenID,
 				})
 			}
 		}
