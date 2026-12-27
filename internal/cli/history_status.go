@@ -376,7 +376,7 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 
 	// Where the history goes by another history.yaml, this command has other
 	// variables than the person: its key can be elsewhere, too.
-	if _, err = c.bound(path); errors.Is(err, errHistoryOther) {
+	if _, err = c.boundNow(path); errors.Is(err, errHistoryOther) {
 		return err
 	}
 
@@ -550,13 +550,11 @@ func (c historyCommands) allow(ctx context.Context, path string) error {
 	}
 
 	bound.Config, bound.Moved = path, true
-	if err = writeHistoryFile(dir+historyBoundFile, bound); err != nil {
-		return err
-	}
-
 	kept.Off, kept.Lost, kept.Begun = false, false, true
 
-	return c.locked(func() error { return c.keep(kept) })
+	return c.locked(func() error {
+		return errors.Join(writeHistoryFile(dir+historyBoundFile, bound), c.keep(kept))
+	})
 }
 
 func (c historyCommands) removeKey(dir string) error {

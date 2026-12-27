@@ -267,7 +267,7 @@ func (c historyCommands) policy(ctx context.Context) (*historyPolicy, error) {
 		return nil, err
 	}
 
-	bound, err := c.bound(path)
+	bound, err := c.boundNow(path)
 	if err != nil {
 		return nil, err
 	}
@@ -577,6 +577,25 @@ func (c historyCommands) elsewhere() error {
 	}
 
 	return nil
+}
+
+// boundNow is bound for a command that has no lock: while another one begins the
+// history, one of the two files is there and the other is not yet.
+func (c historyCommands) boundNow(path string) (*historyBound, error) {
+	bound, err := c.bound(path)
+	if !errors.Is(err, errHistoryLost) && (err != nil || !bound.Unknown || bound.Config != "") {
+		return bound, err
+	}
+
+	if e := c.locked(func() error {
+		bound, err = c.bound(path)
+
+		return nil
+	}); e != nil {
+		return nil, e
+	}
+
+	return bound, err
 }
 
 // bound is what the history goes by. An agent's shell can have other variables

@@ -115,6 +115,8 @@ func TestStopThatIsGivenUpKillsNobody(t *testing.T) {
 		t.Errorf("it ended with %v", err)
 	}
 
+	<-time.After(200 * time.Millisecond) // for a signal to do its work
+
 	if now, err := place.Find(); err != nil || now == nil || now.PID != holder.Process.Pid {
 		t.Errorf("the process that holds the lock is %+v, %v", now, err)
 	}
