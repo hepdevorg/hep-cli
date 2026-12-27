@@ -421,6 +421,24 @@ func TestWorkspacesListMintsOnceMoreForARefusedTokenAndReportsAnEndedSignIn(t *t
 	}
 }
 
+func TestWorkspacesListWhileAccountsLimitsIt(t *testing.T) {
+	t.Parallel()
+
+	f := newWorkspacesFixture(t)
+	limited := "rate_limited"
+	f.accounts.refusal.Store(&limited)
+
+	for _, args := range [][]string{{"list"}, {"use", "Delta"}} {
+		reads := f.accounts.reads.Load()
+
+		_, stderr, code := f.run("", append([]string{"workspaces"}, args...)...)
+		if code != int(exit.Blocked) || !strings.Contains(stderr, "Accounts is limiting how often") ||
+			f.accounts.reads.Load() != reads+1 || !strings.Contains(f.session(), acmeWorkspace) {
+			t.Errorf("workspaces %s while limited = %d: %s", args[0], code, stderr)
+		}
+	}
+}
+
 func TestSigningOutOrInAgainForgetsTheAccountsToken(t *testing.T) {
 	f := newWorkspacesFixture(t)
 

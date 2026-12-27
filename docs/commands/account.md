@@ -76,9 +76,17 @@ workspace explicitly. There is no automatic fallback.
   names, but the old markers, locks and file-backed sign-ins do not carry over, so with a
   locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
 - **A computer that an older hep joined to hepos Chat as a device:** That sign-in is separate, and hep
-  no longer reads, renews or revokes it. Revoke it in Accounts. Then delete `~/.local/state/hep/chat-device`
-  and `~/.hep-chat-device`, and in the OS credential store the entries of the service `hep` whose names
-  start with `session-chat-device-`.
+  no longer reads, renews or revokes it. The easier way is to run `hep chat --env ENV device disconnect` with
+  the older hep, before you update. Afterwards, open **Profile and sign-in** in hepos Accounts, find the entry
+  under **Harness sign-ins** that reads like "hepos | Chat Device" and choose **Sign out**. A sign-in that
+  nothing uses also ends by itself after a while. Then delete what is left: `~/.local/state/hep/chat-device`,
+  `~/.hep-chat-device`, `~/.local/state/hep/chat-feed` (`$XDG_STATE_HOME/hep/chat-feed` if you set that
+  variable), and in the OS credential store the entries of the service `hep` whose names start with
+  `session-chat-device-`.
+- **If you set `HEP_CHAT_API_URL` or `HEP_CHAT_CONSOLE_URL` to an origin of your own:** hep no longer reads them,
+  and it named the sign-in and keys it stored after them, so you sign in and store your keys again. Before you
+  update, run `hep logout` and `hep key remove PRODUCT` with the variables still set; if you already updated,
+  revoke that sign-in and those keys in Accounts.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each

@@ -457,6 +457,8 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 
 	brainExecute(t, env, `{"workspace_id":"foreign"}`, exit.Usage, "api", "POST", "/v1/capture", "--stdin")
 	brainExecute(t, env, "{}", exit.Usage, "api", "POST", "/v1/projects/accounts/render-credentials", "--stdin")
+	// Dreaming is in the Brain console only (ADR 0011).
+	brainExecute(t, env, `{"scope":"/company"}`, exit.Usage, "api", "POST", "/v1/dream-run", "--stdin")
 	brainExecute(t, env, "", exit.Usage, "api", "GET", "/v1/resolve?repository=123")
 }
 
