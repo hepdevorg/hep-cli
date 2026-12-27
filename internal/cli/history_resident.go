@@ -74,6 +74,9 @@ type historyDownload struct {
 	failedFor int64
 }
 
+// historyWatch is how often a reading looks at the configuration again.
+const historyWatch = 200 * time.Millisecond
+
 const (
 	historyReading   = "reading the conversations"
 	historyPreparing = "preparing the search by meaning"
@@ -151,6 +154,24 @@ func (r *historyResident) obey(ctx context.Context, policy *historyPolicy) error
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// watch looks a few times a second whether the reading that goes on still goes by
+// the configuration, and ends it when it doesn't: nobody may ask for long.
+func (r *historyResident) watch(policy *historyPolicy) func() {
+	last := time.Now()
+
+	return func() {
+		if time.Since(last) < historyWatch {
+			return
+		}
+
+		last = time.Now()
+
+		if now, err := r.c.policy(); err != nil || !reflect.DeepEqual(now, policy) {
+			r.current.Load().stop()
+		}
 	}
 }
 
@@ -245,6 +266,8 @@ func (r *historyResident) cycle(ctx context.Context, policy *historyPolicy, n in
 		}
 	}
 
+	run.Check = r.watch(policy)
+
 	r.say(func(w *historyWork) { w.Step, w.Done, w.Of, w.Err = historyReading, 0, 0, nil })
 
 	refresh, err := run.Read(ctx, policy.sources, time.Time{}, func(done, all int) {
@@ -314,6 +337,7 @@ func (r *historyResident) embed(
 
 	err = run.Embed(ctx, model, time.Time{}, func(done, all int) {
 		r.say(func(w *historyWork) { w.Done, w.Of = done, all })
+		run.Check()
 	})
 
 	if whole.Err() == nil && errors.Is(err, context.Canceled) {

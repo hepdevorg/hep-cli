@@ -48,6 +48,8 @@ type historyRun struct {
 	wait   time.Duration
 	// prepared is HistoryHooks.Prepared.
 	prepared func(done, all int)
+	// busy is whether another hep would not let this one write.
+	busy bool
 }
 
 // open opens the history as policy has it.
@@ -154,6 +156,11 @@ func (c historyCommands) begin(ctx context.Context) error {
 	}
 
 	if err = store.Close(); err != nil {
+		return err
+	}
+
+	// From the first moment it goes by this command's history.yaml.
+	if _, err = c.policy(); err != nil {
 		return err
 	}
 
@@ -308,7 +315,7 @@ func (r *historyRun) search(ctx context.Context, question string, resident *hist
 	told, err := r.Setting(historyTold)
 
 	switch {
-	case err != nil || told != "":
+	case err != nil || told != "" || r.busy: // Not written down, it is said the next time.
 	case resident != nil:
 		return &historyAnswer{Found: found, First: resident.first()}, nil
 	default:
@@ -326,7 +333,14 @@ const historyTold = "told"
 func (r *historyRun) prepare(ctx context.Context, question string, found *historyFound) (vector []float32, err error) {
 	until := time.Now().Add(r.wait)
 
-	if found.Refresh, err = r.Read(ctx, r.policy.sources, until, nil); err != nil {
+	found.Refresh, err = r.Read(ctx, r.policy.sources, until, nil)
+
+	if r.busy = history.Busy(err); r.busy {
+		// Another hep holds it, perhaps for long: the answer is from what is in.
+		found.Refresh, err = &history.Progress{Unread: 1}, nil
+	}
+
+	if err != nil {
 		return nil, err
 	}
 
@@ -343,8 +357,10 @@ func (r *historyRun) prepare(ctx context.Context, question string, found *histor
 
 	defer func() { err = errors.Join(err, model.Close()) }()
 
-	if err = r.Embed(ctx, model, until, r.prepared); err != nil {
-		return nil, err
+	if !r.busy {
+		if err = r.Embed(ctx, model, until, r.prepared); err != nil && !history.Busy(err) {
+			return nil, err
+		}
 	}
 
 	return model.Vector(question)

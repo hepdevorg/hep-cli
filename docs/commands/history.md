@@ -46,10 +46,21 @@ linked_profiles:             # profiles that see each other
   - [omp/hep, omp/hep-qa]
 ```
 
-A change counts from the next answer on, also while the background process runs; what you leave out then is deleted
-first. What you no longer leave out is read again. An unknown key, a wrong value or a path that is not absolute (`~/` is
-fine) stops all reading and answering with exit 6 (`blocked`) until you correct it: a typing mistake never reads
-what you meant to leave out.
+A change counts from the next answer on, and ends a reading that goes on by the old file; what you leave out then is
+deleted first. What you no longer leave out is read again.
+
+What hep doesn't understand stops all reading and answering with exit 6 (`blocked`) until you correct it, so that a typing
+mistake doesn't read what you meant to leave out:
+
+- an unknown key, a wrong or missing value, or an empty file;
+- a path that is not absolute (`~/` is fine), or a pattern such as `~/src/cl*`;
+- a directory that doesn't exist and has no conversation, which is probably misspelled. One that hep found once
+  stays right, also after you delete it. In a file that several computers share, name only what each of them has.
+
+hep can't notice a line that is missing, or a wrong name that also exists.
+
+A history goes by one `history.yaml`: the one its first command had. A command with another `XDG_CONFIG_HOME`, as an agent's
+shell can have, is refused with exit 6. If you moved the file, run `hep history on` in your terminal.
 
 With `enabled: false`, what was read stays on disk. `hep history off` deletes it.
 
@@ -69,13 +80,16 @@ number from another profile gets the same answer as a number of nothing.
 
 `--profile` narrows what a command sees to one profile. It never shows an agent more than its own and the linked ones.
 
+omp without a profile of its own in the environment counts as `omp/default`, as for omp itself.
+
 **This prevents accidents, not attacks.** An agent in a client's profile doesn't come across another client's
 conversations. But a program that runs as you can change the environment that says which profile it is, change
 `history.yaml`, or read omp's own files, which are not encrypted. Where that matters, use another account of the
 computer. hep recognizes omp, Claude Code, Codex, Gemini and Pi; an agent in OpenCode or Kiro counts as a script or, with a
 terminal of its own, as you.
 
-Leaving out a project or a session is for all profiles that have it. How many conversations are still to be read is
+Leaving out a project or a session is for all profiles that have it. An agent's `status` says how many are left out, and
+only your own terminal lists them. What a search says it has read, and still has to read (`refresh` with `--json`), is
 counted over all profiles.
 
 ## The background process
@@ -188,7 +202,7 @@ To leave out a project before its first conversation, `forget --project` its dir
 was stored and that nothing there will be read. A link inside a project you left out that leads out of it is
 another project: leave it out by itself. When a link is broken or goes in a circle, or a directory needs a
 permission, hep says that it can't tell where it leads, and records nothing; while anything is left out, a
-search doesn't read a session whose directory it can't follow, and says so; what it read of one before stays.
+search doesn't read a session whose directory it can't follow or whose file it can't open, and says so; what it read of one before stays.
 When the directory doesn't exist either, `forget` exits with 3 (`not_found`) and names the closest projects.
 `hep history status` lists what is left out, as the disk spells it.
 
@@ -208,9 +222,11 @@ the question. If the credential store is locked, the file and the model go and `
 again to delete the key.
 
 It stays off: no search turns it on again. A person does, with `hep history on` at a terminal, which asks and
-takes no `--yes`: an agent's own shell can't. (A program that drives your terminal still could answer for you, as with
+takes no `--yes`: an agent's own shell can't. That also holds for a command with another `XDG_DATA_HOME`, unless
+yours is not the usual one and the command doesn't have it. (A program that drives your terminal still could answer for you, as with
 [`hep brain dream-run`](brain.md#runs-on-your-own-connection).) What you left out with `forget` is kept for that in
-`history-off.json` beside the history's directory, and stays left out.
+`history-off.json` beside the history's directory, and stays left out. `history-settings.json` there keeps which
+`history.yaml` the history goes by, and the projects in it that hep has found.
 
 `hep history status` says whether it is on, what it holds and where, and what is left out.
 

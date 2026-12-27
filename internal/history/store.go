@@ -72,6 +72,9 @@ var ErrNone = exit.New(exit.NotFound, "hep history has read nothing yet; `hep hi
 type Store struct {
 	// Disk tells which directories are the same.
 	Disk Disk
+	// Check, if there is one, is called between the steps of a reading, and may end
+	// its context.
+	Check func()
 	// Left are projects the person's configuration leaves out, each by all its
 	// Names.
 	Left [][]string
@@ -312,6 +315,10 @@ func Remove(dir string) error {
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
+
+// Busy reports whether err is another process holding the write lock for longer
+// than busyWait, as one that was suspended does.
+func Busy(err error) bool { return errors.Is(err, sqlite3.BUSY) }
 
 // write runs f in one transaction that holds the write lock from its start.
 func (s *Store) write(f func() error) (err error) {

@@ -773,18 +773,31 @@ func TestHistoryBackgroundOfAnotherPlace(t *testing.T) {
 
 	pid := m.pid()
 	other := filepath.Join(m.home, "other")
-	m.write(filepath.Join(other, "hep", "history.yaml"), "enabled: false\n")
 	m.extra = []string{"XDG_CONFIG_HOME=" + other}
 
-	if stdout, _, code := m.hep("search", "kumquat"); code != 6 || stdout != "" {
-		t.Errorf("turned off elsewhere a search = %q, %d", stdout, code)
+	if stdout, stderr, code := m.hep(
+		"search",
+		"kumquat",
+	); code != 6 || stdout != "" ||
+		!strings.Contains(stderr, "XDG_CONFIG_HOME") {
+		t.Errorf("a search with another configuration = %q, %q, %d; want it refused", stdout, stderr, code)
 	}
 
-	m.write(filepath.Join(other, "hep", "history.yaml"), "")
+	m.extra = []string{"XDG_DATA_HOME=" + other}
 
 	if stdout, stderr, code := m.hep("search", "kumquat"); code != 0 || !strings.Contains(stdout, "kumquat number 0") ||
 		strings.Count(stderr, "does the work itself") != 1 || m.pid() != pid {
-		t.Errorf("a search with another configuration = %q, %q, %d", stdout, stderr, code)
+		t.Errorf("a search in another history = %q, %q, %d", stdout, stderr, code)
+	}
+
+	// Turned off, it is off in another history too.
+	m.extra = nil
+	m.hep("off", "--yes")
+
+	m.extra = []string{"XDG_DATA_HOME=" + other}
+
+	if stdout, _, code := m.hep("search", "kumquat"); code != 6 || stdout != "" {
+		t.Errorf("after off a search in another history = %q, %d", stdout, code)
 	}
 
 	m.extra = nil
@@ -970,8 +983,62 @@ func TestHistoryBackgroundLetsGoOfWhatIsLeftOut(t *testing.T) {
 	m.configure("exclude_projects:\n  - /src/client\n")
 	m.find("kumquat")
 	eventually(t, "it renews itself at once", func() bool { return strings.Contains(m.log(), "renewed true") })
+	// It looks into every conversation's file again, to see whose it is.
+	m.find("kumquat")
 
 	if m.pid() != pid || bytes.Contains(memory(t, pid), []byte("durian")) {
 		t.Errorf("the text is still in the memory of process %d, now %d", pid, m.pid())
+	}
+}
+
+// Regression: a process that hangs in the middle of a write takes the answer
+// with it, although everything there is can be read.
+func TestHistoryAnswersWhileAnotherHolds(t *testing.T) {
+	c := newChat(t)
+	c.plain = true
+	c.transcript("s1", header("s1", "/src/shop"), person("a1", "the kumquat ledger"))
+	c.setup()
+
+	db := c.connect()
+	if err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+
+	defer db.Close() //nolint:errcheck // Nothing was written.
+
+	c.transcript("s2", header("s2", "/src/shop"), person("a2", "a new kumquat"))
+
+	stdout, stderr, code := c.run("", "search", "kumquat")
+	if code != 0 || !strings.Contains(stdout, "the kumquat ledger") ||
+		!strings.Contains(stderr, "this answer is incomplete") {
+		t.Errorf("search = %q, %q, %d; want what is in, and that something is missing", stdout, stderr, code)
+	}
+}
+
+// Regression: `enabled: false`, or a mistake, in history.yaml lets a reading that
+// goes on end first.
+func TestHistoryConfigurationStopsAReading(t *testing.T) {
+	for name, text := range map[string]string{"turned off": "enabled: false\n", "a mistake": "exclude_projets: []\n"} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t)
+			m.program.Wait = 1
+			m.save()
+			m.transcript("s1", m.messages("s1", 0, 20000)...)
+			m.find("kumquat")
+			eventually(t, "it reads", func() bool { return m.status().Person > 0 })
+			m.configure(text)
+
+			eventually(t, "it stops", func() bool {
+				before := m.status().Person
+
+				<-time.After(time.Second)
+
+				return m.status().Person == before
+			})
+
+			if s := m.status(); s.Person == 20000 {
+				t.Error("it read everything first")
+			}
+		})
 	}
 }

@@ -59,44 +59,82 @@ func (c historyCommands) configPath() (string, error) {
 	return filepath.Join(dir, "history.yaml"), nil
 }
 
-func (c historyCommands) keptPath() (string, error) {
-	dir, err := c.dir()
+// historyBound is what the history in a directory goes by: the one history.yaml,
+// and those of its exclude_projects that were once found to be right. A directory
+// can be deleted later, and its conversations with it.
+type historyBound struct {
+	Config   string   `json:"config,omitempty"`
+	Projects []string `json:"projects,omitempty"`
+}
 
-	return dir + "-off.json", err
+// The files of hep's own beside the history's directory, which outlive `off`.
+const (
+	historyKeptFile  = "-off.json"
+	historyBoundFile = "-settings.json"
+)
+
+// places are the directories whose off and settings count: the history's, and
+// the usual one when a variable of the caller's names another.
+func (c historyCommands) places() ([]string, error) {
+	dir, err := c.dir()
+	if err != nil {
+		return nil, err
+	}
+
+	home, err := c.env.Source.Home()
+	if err != nil {
+		return nil, err
+	}
+
+	usual, err := config.Source{"HOME": home}.DataHome()
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.Compact([]string{dir, filepath.Join(usual, "hep", "history")}), nil
 }
 
 func (c historyCommands) kept() (*historyKept, error) {
-	path, err := c.keptPath()
+	dir, err := c.dir()
 	if err != nil {
 		return nil, err
 	}
 
 	kept := &historyKept{}
 
+	return kept, readHistoryFile(dir+historyKeptFile, kept)
+}
+
+// readHistoryFile reads one of hep's own files; a missing one changes nothing.
+func readHistoryFile(path string, into any) error {
 	body, err := os.ReadFile(path) //nolint:gosec // G304: hep's own file.
 	if errors.Is(err, fs.ErrNotExist) {
-		return kept, nil
+		return nil
 	}
 
-	if err == nil && sonic.Unmarshal(body, kept) != nil {
+	if err == nil && sonic.Unmarshal(body, into) != nil {
 		err = errors.New("it is not what hep wrote")
 	}
 
 	if err != nil {
-		return nil, exit.With(exit.Blocked, fmt.Errorf("hep history reads nothing: %s, which says whether it is off, "+
-			"can't be read: %w", terminalText(path), err))
+		return exit.With(exit.Blocked, fmt.Errorf("hep history reads nothing: %s, which says whether it is off and "+
+			"what it goes by, can't be read: %w", terminalText(path), err))
 	}
 
-	return kept, nil
+	return nil
 }
 
 func (c historyCommands) keep(kept *historyKept) error {
-	path, err := c.keptPath()
+	dir, err := c.dir()
 	if err != nil {
 		return err
 	}
 
-	body, err := sonic.Marshal(kept)
+	return writeHistoryFile(dir+historyKeptFile, kept)
+}
+
+func writeHistoryFile(path string, what any) error {
+	body, err := sonic.Marshal(what)
 	if err != nil {
 		return err
 	}
@@ -107,6 +145,8 @@ func (c historyCommands) keep(kept *historyKept) error {
 var (
 	errHistoryOff = exit.New(exit.Blocked,
 		"hep history is off, and no search turns it on; a person does, in a terminal, with `hep history on`")
+	errHistoryOther = exit.New(exit.Blocked, "hep history reads nothing here: this command has another history.yaml "+
+		"(XDG_CONFIG_HOME) than the one the history goes by. If you moved the file, run `hep history on` in your terminal")
 	errHistoryDisabled = exit.New(exit.Blocked, "hep history is off: history.yaml says enabled: false")
 )
 
@@ -114,16 +154,12 @@ var (
 // the background process before every answer and every reading, starts here. An
 // error means nothing is read.
 func (c historyCommands) policy() (*historyPolicy, error) {
-	kept, err := c.kept()
+	path, err := c.configPath()
 	if err != nil {
 		return nil, err
 	}
 
-	if kept.Off {
-		return nil, errHistoryOff
-	}
-
-	path, err := c.configPath()
+	bound, err := c.bound(path)
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +187,12 @@ func (c historyCommands) policy() (*historyPolicy, error) {
 		return nil, err
 	}
 
+	if policy.sources, err = historySources(home, settings.Harnesses.Exclude); err != nil {
+		return nil, err
+	}
+
+	fresh := historyBound{Config: path, Projects: bound.Projects}
+
 	for i, project := range settings.ExcludeProjects {
 		if rest, ok := strings.CutPrefix(project, "~/"); ok {
 			project = filepath.Join(home, rest)
@@ -165,12 +207,93 @@ func (c historyCommands) policy() (*historyPolicy, error) {
 			return nil, wrong(fmt.Errorf("exclude_projects, entry %d: %w", i+1, err))
 		}
 
+		if !slices.Contains(fresh.Projects, project) {
+			if !c.isProject(names, policy.sources) {
+				return nil, wrong(
+					fmt.Errorf("exclude_projects, entry %d: there is no such directory, and no conversation "+
+						"from there; is it misspelled? Patterns such as * don't work", i+1),
+				)
+			}
+
+			fresh.Projects = append(slices.Clip(fresh.Projects), project)
+		}
+
 		policy.left = append(policy.left, names)
 	}
 
-	policy.sources, err = historySources(home, settings.Harnesses.Exclude)
+	if bound.Config == path && len(fresh.Projects) == len(bound.Projects) {
+		return policy, nil
+	}
 
-	return policy, err
+	// Before the first search nothing is written.
+	dir, err := c.dir()
+	if err != nil {
+		return nil, err
+	}
+
+	if found, err := history.Exists(dir); err != nil || !found {
+		return policy, err
+	}
+
+	return policy, writeHistoryFile(dir+historyBoundFile, fresh)
+}
+
+// bound is what the history goes by. It is an error when it is off, or goes by
+// another history.yaml than path: an agent's shell can have other variables than
+// the person's, and must not get around what the person wrote.
+func (c historyCommands) bound(path string) (*historyBound, error) {
+	places, err := c.places()
+	if err != nil {
+		return nil, err
+	}
+
+	var own *historyBound
+
+	for _, dir := range places {
+		kept, bound := &historyKept{}, &historyBound{}
+
+		if err = readHistoryFile(dir+historyKeptFile, kept); err != nil {
+			return nil, err
+		}
+
+		if kept.Off {
+			return nil, errHistoryOff
+		}
+
+		if err = readHistoryFile(dir+historyBoundFile, bound); err != nil {
+			return nil, err
+		}
+
+		if bound.Config != "" && bound.Config != path {
+			return nil, errHistoryOther
+		}
+
+		if own == nil {
+			own = bound
+		}
+	}
+
+	return own, nil
+}
+
+// isProject reports whether the directory called names exists, or a conversation
+// comes from there.
+func (c historyCommands) isProject(names []string, sources history.Sources) bool {
+	if c.isDirectory(names[0]) {
+		return true
+	}
+
+	left := &history.Excluded{Projects: names, Disk: c.disk()}
+
+	return slices.ContainsFunc(sources.List, func(source history.Source) bool {
+		there, err := history.Survey(source)
+
+		return err == nil && slices.ContainsFunc(there, func(s history.Session) bool {
+			out, err := left.LeavesOutSession(s)
+
+			return err == nil && out
+		})
+	})
 }
 
 var yamlType = regexp.MustCompile(` in type \S+`)
@@ -193,6 +316,11 @@ func readHistoryConfig(path string) (*historyConfig, error) {
 		return nil, err
 	}
 
+	if len(bytes.TrimSpace(body)) == 0 {
+		// An editor can leave it so for a moment.
+		return nil, errors.New("it is empty; delete it, or write `enabled: true`")
+	}
+
 	decoder := yaml.NewDecoder(bytes.NewReader(body))
 	decoder.KnownFields(true)
 
@@ -202,6 +330,16 @@ func readHistoryConfig(path string) (*historyConfig, error) {
 
 	if err == nil && !errors.Is(decoder.Decode(&yaml.Node{}), io.EOF) {
 		return nil, errors.New("it has more than one document")
+	}
+
+	var document yaml.Node
+	if err = yaml.Unmarshal(body, &document); err != nil {
+		return nil, errors.New("it is no YAML")
+	}
+
+	// YAML leaves such an entry out without a word.
+	if line := lineWithoutValue(&document); line > 0 {
+		return nil, fmt.Errorf("line %d has no value; write ~ alone as ~/, and an empty list as []", line)
 	}
 
 	known := strings.Join(historyHarnesses, ", ")
@@ -229,6 +367,21 @@ func readHistoryConfig(path string) (*historyConfig, error) {
 	}
 
 	return settings, nil
+}
+
+// lineWithoutValue is the first line that YAML reads as null; 0 for none.
+func lineWithoutValue(node *yaml.Node) int {
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return node.Line
+	}
+
+	for _, below := range node.Content {
+		if line := lineWithoutValue(below); line > 0 {
+			return line
+		}
+	}
+
+	return 0
 }
 
 // historySources are the profiles hep reads: all of omp's below ~/.omp. They do

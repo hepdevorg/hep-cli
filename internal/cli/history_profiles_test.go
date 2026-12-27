@@ -244,17 +244,23 @@ func TestHistoryConfiguration(t *testing.T) {
 		a.transcript("s2", header("s2", filepath.Join(client, "app")), person("a2", "client kumquat"))
 
 		for name, text := range map[string]string{
-			"an unknown key":      "exclude_project: [/src/client]\n",
-			"no YAML":             "exclude_projects: [\n",
-			"another type":        "exclude_projects: /src/client\n",
-			"two documents":       "enabled: true\n---\nenabled: false\n",
-			"an unknown harness":  "harnesses:\n  exclude: [clod]\n",
-			"a bare profile":      "linked_profiles: [[hep, hep-qa]]\n",
-			"a relative path":     "exclude_projects: [src/client]\n",
-			"it is turned off":    "enabled: false\n",
-			"an unknown sub-key":  "harnesses:\n  excluded: [omp]\n",
-			"a group of one":      "linked_profiles: [[omp/hep]]\n",
-			"a key written twice": "enabled: true\nenabled: false\n",
+			"an unknown key":       "exclude_project: [/src/client]\n",
+			"no YAML":              "exclude_projects: [\n",
+			"another type":         "exclude_projects: /src/client\n",
+			"two documents":        "enabled: true\n---\nenabled: false\n",
+			"an unknown harness":   "harnesses:\n  exclude: [clod]\n",
+			"a bare profile":       "linked_profiles: [[hep, hep-qa]]\n",
+			"a relative path":      "exclude_projects: [src/client]\n",
+			"it is turned off":     "enabled: false\n",
+			"an unknown sub-key":   "harnesses:\n  excluded: [omp]\n",
+			"a group of one":       "linked_profiles: [[omp/hep]]\n",
+			"a key written twice":  "enabled: true\nenabled: false\n",
+			"a misspelled project": "exclude_projects: [~/src/clinet]\n",
+			"a pattern":            "exclude_projects: [~/src/cl*]\n",
+			"home as a null":       "exclude_projects:\n  - ~\n",
+			"no value":             "enabled:\n",
+			"an empty file":        "\n",
+			"an empty list":        "exclude_projects:\n#  - ~/src/client\n",
 		} {
 			a.configure(text)
 
@@ -399,4 +405,160 @@ var firstVersion = []string{
 	"INSERT INTO word(rowid,question,text) VALUES(41,'','an old durian')",
 	"INSERT INTO pending VALUES(41)",
 	"PRAGMA user_version=1",
+}
+
+// Regression: a project that was left out and then deleted, with its
+// conversations, is taken for a misspelled one, and nothing is read any more.
+func TestHistoryRemembersAProjectThatIsGone(t *testing.T) {
+	c := newChat(t)
+	client := filepath.Join(c.home, "client")
+
+	if err := os.Mkdir(client, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	c.transcript("s1", header("s1", "/src/shop"), person("a1", "a kumquat"))
+	c.configure("exclude_projects: [~/client]\n")
+	c.setup()
+
+	if err := os.Remove(client); err != nil {
+		t.Fatal(err)
+	}
+
+	if found := c.search("kumquat"); len(found.Hits) != 1 {
+		t.Errorf("a search = %+v", found)
+	}
+}
+
+// Regression: a command with other variables has another history.yaml, and reads
+// what the person's leaves out; or a person can't move the file.
+func TestHistoryGoesByOneConfiguration(t *testing.T) {
+	c := newChat(t)
+	c.transcript("s1", header("s1", "/src/client"), person("a1", "client kumquat"))
+	c.transcript("s2", header("s2", "/src/shop"), person("a2", "shop kumquat"))
+	c.configure("exclude_projects: [/src/client]\n")
+	c.setup()
+
+	c.env = config.Source{"HOME": c.home, "OMPCODE": "1", "XDG_CONFIG_HOME": filepath.Join(c.home, "elsewhere")}
+
+	for _, args := range [][]string{{"search", "kumquat"}, {"forget", "--project", "/src/shop", "--yes"}, {"on"}} {
+		if stdout, stderr, code := c.run("", args...); code != 6 || stdout != "" {
+			t.Errorf("history %v with another configuration = %q, %q, %d", args, stdout, stderr, code)
+		}
+	}
+
+	if stdout, _, code := c.run("", "status"); code != 0 || !strings.Contains(stdout, "XDG_CONFIG_HOME") {
+		t.Errorf("status = %q, %d", stdout, code)
+	}
+
+	if _, stderr, code := c.run("y\n", "on"); code != 0 {
+		t.Fatalf("on at a terminal = %q, %d", stderr, code)
+	}
+
+	if stdout, stderr, code := c.run(
+		"",
+		"search",
+		"kumquat",
+	); code != 0 ||
+		!strings.Contains(stdout, "client kumquat") {
+		t.Errorf("after the person moved it a search = %q, %q, %d", stdout, stderr, code)
+	}
+}
+
+// Regression: a transcript that can't be read ends every profile's search, and
+// tells whose it is; or what is stored of it goes.
+func TestHistoryUnreadableTranscript(t *testing.T) {
+	bothWays(t, func(t *testing.T, a asker) {
+		if os.Getuid() == 0 {
+			t.Skip("root reads everything")
+		}
+
+		closed := []string{a.said("client", "s1", "a1", "client kumquat")}
+		a.said("hep", "s2", "a2", "hep kumquat")
+
+		a.profile = "client"
+		if got := a.lists("kumquat"); len(got) != 1 {
+			t.Fatalf("the client's profile lists %v", got)
+		}
+
+		closed = append(closed, a.said("client", "s3", "a3", "more kumquat"))
+		a.write(
+			closed[0],
+			header("s1", "/src/shop")+"\n"+person("a1", "client kumquat")+"\n"+person("a4", "and more")+"\n",
+		)
+
+		for _, path := range closed {
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if got := a.lists("kumquat"); len(got) != 1 {
+			t.Errorf("what was stored is not listed any more: %v", got)
+		}
+
+		a.profile = "hep"
+
+		for _, args := range [][]string{{"search", "kumquat"}, {"status"}, {"forget", "--session", "s2", "--yes"}} {
+			stdout, stderr, code := a.hep(args...)
+			if code != 0 || strings.Contains(stdout+stderr, "client") || strings.Contains(stdout+stderr, "s1.jsonl") {
+				t.Errorf("history %v in another profile = %q, %q, %d", args, stdout, stderr, code)
+			}
+		}
+	})
+}
+
+// Regression: an agent hears which projects and sessions other profiles left out.
+func TestHistoryExclusionsOfOtherProfiles(t *testing.T) {
+	c := newChat(t)
+	c.said("client", "private-one", "a1", "client kumquat")
+	c.said("hep", "s2", "a2", "hep kumquat")
+	c.transcript("s3", header("s3", "/src/merger"), person("a3", "merger kumquat"))
+	c.setup()
+
+	c.profile = "client"
+	for _, args := range [][]string{{"--session", "private-one"}, {"--project", "/src/merger"}} {
+		if _, stderr, code := c.run("", append([]string{"forget", "--yes"}, args...)...); code != 0 {
+			t.Fatalf("forget %v = %q, %d", args, stderr, code)
+		}
+	}
+
+	if stdout, _, code := c.run(
+		"",
+		"forget",
+		"--session",
+		"private-one",
+		"--yes",
+	); code != 0 ||
+		!strings.Contains(stdout, "Already left out") {
+		t.Errorf("its own session once more = %q, %d", stdout, code)
+	}
+
+	c.profile = "hep"
+
+	for _, args := range [][]string{{"status"}, {"status", "--json"}} {
+		if stdout, _, code := c.run(
+			"",
+			args...); code != 0 || strings.Contains(stdout, "merger") ||
+			strings.Contains(stdout, "private-one") {
+			t.Errorf("%v = %q, %d", args, stdout, code)
+		}
+	}
+
+	_, unknown, _ := c.run("", "forget", "--session", "s9", "--yes")
+	if stdout, stderr, code := c.run(
+		"",
+		"forget",
+		"--session",
+		"private-one",
+		"--yes",
+	); code != 3 || stdout != "" ||
+		stderr != unknown {
+		t.Errorf(
+			"another profile's forgotten session = %q, %q, %d; want what an unknown one gets",
+			stdout,
+			stderr,
+			code,
+		)
+	}
 }

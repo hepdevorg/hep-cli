@@ -100,7 +100,7 @@ func transcripts(from Source) ([]transcript, error) {
 			}
 
 			if err != nil {
-				return nil, err
+				return nil, unreadableSessions(err)
 			}
 
 			found = append(found, transcript{
@@ -142,12 +142,8 @@ func Survey(from Source) ([]Session, error) {
 	found := make([]Session, 0, len(files))
 
 	for _, file := range files {
-		h, err := readHeader(file.path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-
-		if h != nil {
+		// One that can't be read is as unknown as one without a header.
+		if h, err := readHeader(file.path); err == nil && h != nil {
 			found = append(found, h.session(from.ID))
 		}
 	}
@@ -183,6 +179,12 @@ func readHeader(path string) (h *header, err error) {
 
 	lines := bufio.NewReader(io.LimitReader(file, maxHeader))
 
+	defer func() {
+		// It read on into the conversation, which can be one that is left out.
+		more, _ := lines.Peek(lines.Buffered()) //nolint:errcheck // They are there.
+		clear(more)
+	}()
+
 	for range 2 { // a title may come first
 		line, err := lines.ReadBytes('\n')
 		if err != nil {
@@ -197,6 +199,8 @@ func readHeader(path string) (h *header, err error) {
 
 			return &found, nil
 		}
+
+		clear(line)
 	}
 
 	return nil, nil // not a session

@@ -371,8 +371,8 @@ func (f *historyFound) write(cmd *cobra.Command) error {
 	if f.Refresh.Unclear > 0 {
 		fmt.Fprintf(
 			notes,
-			"hep: %s not read: hep can't tell whether it is in a project you left out, because its directory "+
-				"has a link that goes in a circle, or needs a permission\n",
+			"hep: %s not read: hep can't tell whether it is in a project you left out, because its file or its "+
+				"directory needs a permission, or a link there goes in a circle\n",
 			count(f.Refresh.Unclear, "session"),
 		)
 	}
@@ -1029,6 +1029,9 @@ func (c historyCommands) leaveOut(
 		named := history.Session{ID: left.Sessions[0]}
 		if i := slices.IndexFunc(there, func(s history.Session) bool { return s.ID == named.ID }); i >= 0 {
 			named = there[i]
+		} else if run.Visible != nil {
+			// It can be another profile's.
+			return errHistoryNoSession
 		}
 
 		already, err = excluded.LeavesOutSession(named)

@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,8 +29,9 @@ type Progress struct {
 	Damaged int `json:"damaged_lines"`
 	// Unread counts sessions with new messages the refresh had no time for.
 	Unread int `json:"unread_sessions"`
-	// Unclear counts sessions that are not read because nobody can tell whether
-	// a directory of theirs is in a project that is left out.
+	// Unclear counts sessions that are not read because their file can't be, or
+	// because nobody can tell whether a directory of theirs is in a project that is
+	// left out.
 	Unclear int `json:"unclear_sessions"`
 	// Missing is whether omp's sessions could not be read, so that nothing was
 	// added or forgotten.
@@ -102,6 +105,7 @@ func (s *Store) Read(
 		done    = &Progress{}
 		present = make(map[string]bool, len(sessions))
 		away    = map[string]bool{}
+		unread  = map[string]bool{} // a file there could not be read
 		changed []transcript
 	)
 
@@ -130,7 +134,8 @@ func (s *Store) Read(
 
 			h, err := readHeader(file.path)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
+				unread[source.ID] = true
+				done.Unclear++
 			}
 
 			if h == nil {
@@ -163,7 +168,7 @@ func (s *Store) Read(
 
 		if source := from.find(k.source); stays && source != nil {
 			done.Missing = done.Missing || away[k.source]
-			stays = away[k.source] || present[k.key()] || archived(source.Sessions, k.path)
+			stays = away[k.source] || unread[k.source] || present[k.key()] || archived(source.Sessions, k.path)
 		}
 
 		if stays {
@@ -219,6 +224,10 @@ func (s *Store) readSteps(ctx context.Context, file transcript, until time.Time,
 
 		if err := s.readTranscript(ctx, file, pause, done); err != nil {
 			return err
+		}
+
+		if s.Check != nil {
+			s.Check()
 		}
 
 		if done.Unread == before || last {
@@ -314,6 +323,16 @@ func scanKnown(row *sqlite3.Stmt) known {
 	}
 }
 
+// pathless is err without the name of the file: the caller may be another
+// profile's.
+func pathless(err error) error {
+	if at, ok := errors.AsType[*fs.PathError](err); ok {
+		return fmt.Errorf("a conversation can't be read: %w", at.Err)
+	}
+
+	return err
+}
+
 // readTranscript adds what is new in one transcript in one transaction: a
 // failure leaves the session as it was. Past until it stops at the end of
 // a message, and the next refresh goes on from there.
@@ -326,7 +345,9 @@ func (s *Store) readTranscript(
 	}
 
 	if err != nil {
-		return err
+		done.Unclear++ // what is stored of it stays
+
+		return nil
 	}
 
 	input, err := os.Open(file.path)
@@ -335,10 +356,12 @@ func (s *Store) readTranscript(
 	}
 
 	if err != nil {
-		return err
+		done.Unclear++ // as above
+
+		return nil
 	}
 
-	defer func() { err = errors.Join(err, input.Close()) }()
+	defer func() { err = pathless(errors.Join(err, input.Close())) }()
 
 	step := Progress{}
 

@@ -34,15 +34,17 @@ type historyStatus struct {
 	Started bool `json:"started"`
 	// Complete is false until every conversation there was is in, with what the
 	// search by meaning needs.
-	Complete   bool               `json:"complete"`
-	Config     string             `json:"config"`
-	Reads      []string           `json:"reads,omitempty"`
-	File       string             `json:"file,omitempty"`
-	Bytes      int64              `json:"file_bytes,omitempty"`
-	Model      string             `json:"model,omitempty"`
-	Models     int64              `json:"model_bytes,omitempty"`
-	Key        string             `json:"key,omitempty"`
-	Excluded   *history.Excluded  `json:"excluded,omitempty"`
+	Complete bool              `json:"complete"`
+	Config   string            `json:"config"`
+	Reads    []string          `json:"reads,omitempty"`
+	File     string            `json:"file,omitempty"`
+	Bytes    int64             `json:"file_bytes,omitempty"`
+	Model    string            `json:"model,omitempty"`
+	Models   int64             `json:"model_bytes,omitempty"`
+	Key      string            `json:"key,omitempty"`
+	Excluded *history.Excluded `json:"excluded,omitempty"`
+	// Hidden counts what is left out where Excluded doesn't say it.
+	Hidden     int                `json:"excluded_hidden,omitempty"`
 	Background *historyBackground `json:"background"`
 }
 
@@ -129,6 +131,19 @@ func (c historyCommands) report(ctx context.Context) (status *historyStatus, err
 
 	if status.Excluded, err = run.Excluded(); err != nil {
 		return nil, err
+	}
+
+	// What was left out since the last answer is still in, and is named no more.
+	status.Projects = slices.DeleteFunc(status.Projects, func(p history.Project) bool {
+		out, err := status.Excluded.LeavesOutSession(history.Session{Directories: []string{p.Directory}})
+
+		return err == nil && out
+	})
+
+	if visible != nil {
+		// Whose they are is not known, so an agent gets their number only.
+		status.Hidden = len(status.Excluded.Projects) + len(status.Excluded.Sessions)
+		status.Excluded = &history.Excluded{Projects: []string{}, Sessions: []string{}}
 	}
 
 	for i, directory := range status.Excluded.Projects {
@@ -227,6 +242,14 @@ func (s *historyStatus) write(out io.Writer) error {
 
 	for _, left := range slices.Concat(s.Excluded.Projects, s.Excluded.Sessions) {
 		fmt.Fprintf(out, "Left out   %s\n", folder(left))
+	}
+
+	if s.Hidden > 0 {
+		fmt.Fprintf(
+			out,
+			"Left out   projects or sessions: %d; `hep history status` in your own terminal lists them\n",
+			s.Hidden,
+		)
 	}
 
 	if s.Pending > 0 {
@@ -406,6 +429,41 @@ func (c historyCommands) remove(dir string, gone bool) error {
 	}
 }
 
+// allow undoes `off`, and has the history go by the history.yaml in path.
+func (c historyCommands) allow(path string) error {
+	places, err := c.places()
+	if err != nil {
+		return err
+	}
+
+	for _, dir := range places {
+		kept, bound := &historyKept{}, &historyBound{}
+
+		if err = errors.Join(
+			readHistoryFile(dir+historyKeptFile, kept),
+			readHistoryFile(dir+historyBoundFile, bound),
+		); err != nil {
+			return err
+		}
+
+		if bound.Config != "" && bound.Config != path {
+			bound.Config = path
+			if err = writeHistoryFile(dir+historyBoundFile, bound); err != nil {
+				return err
+			}
+		}
+
+		if kept.Off {
+			kept.Off = false
+			if err = writeHistoryFile(dir+historyKeptFile, kept); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 func (c historyCommands) removeKey(dir string) error {
 	if c.hooks().Plain {
 		return nil // none was made
@@ -427,35 +485,33 @@ func (c historyCommands) on() *cobra.Command {
 			"--yes. (A program that drives your own terminal could still answer for you.) What you had left out stays left out.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			kept, err := c.kept()
-			if err != nil {
-				return err
-			}
-
 			text := "hep history is not off."
 
-			if kept.Off {
+			_, err := c.policy()
+			if errors.Is(err, errHistoryOff) || errors.Is(err, errHistoryOther) {
 				if !c.interactive() {
 					return exit.New(exit.Blocked, "turning hep history on again needs a person at a terminal")
 				}
 
-				if err = c.sure(
-					cmd,
-					false,
-					"Read your agent conversations again, from the next search on?",
-				); err != nil {
+				path, e := c.configPath()
+				if e != nil {
+					return e
+				}
+
+				if err = c.sure(cmd, false, "Read your agent conversations again, from the next search on, by "+
+					terminalText(path)+"?"); err != nil {
 					return err
 				}
 
-				kept.Off = false
-				if err = c.keep(kept); err != nil {
+				if err = c.allow(path); err != nil {
 					return err
 				}
 
 				text = "hep history is on again. The next search starts it."
+				_, err = c.policy()
 			}
 
-			if _, err = c.policy(); err != nil {
+			if err != nil {
 				return err
 			}
 

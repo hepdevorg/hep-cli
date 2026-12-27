@@ -206,6 +206,18 @@ func (c *chat) install() {
 // configure writes history.yaml.
 func (c *chat) configure(text string) {
 	c.t.Helper()
+
+	if text == "" {
+		if err := os.Remove(
+			filepath.Join(c.home, ".config", "hep", "history.yaml"),
+		); err != nil &&
+			!errors.Is(err, os.ErrNotExist) {
+			c.t.Fatal(err)
+		}
+
+		return
+	}
+
 	c.write(filepath.Join(c.home, ".config", "hep", "history.yaml"), text)
 }
 
@@ -278,7 +290,17 @@ func (c *chat) status() (s struct {
 },
 ) {
 	c.t.Helper()
-	c.ok(&s, "status")
+
+	// As the person, who sees everything.
+	profile, env := c.profile, c.env
+	c.profile, c.env = "none", nil
+
+	defer func() { c.profile, c.env = profile, env }()
+
+	stdout, stderr, code := c.run("a terminal", "status", "--json")
+	if code != 0 || sonic.UnmarshalString(stdout, &s) != nil {
+		c.t.Fatalf("status = %q, %q, %d", stdout, stderr, code)
+	}
 
 	return s
 }

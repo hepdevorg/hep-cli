@@ -30,7 +30,9 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
 
    `~/.config/hep/history.yaml` is the person's: hep reads it and never writes it, because people keep it in dotfile
    repositories or make it read-only. So what `off` and `forget` record is in hep's data directory. A mistake
-   in the file stops everything: a line hep doesn't understand may be the one that leaves a client out. One function,
+   in the file stops everything: a line hep doesn't understand may be the one that leaves a client out. So a project that
+   doesn't exist and has no conversation is an error, as for `forget`, unless hep found it once. That is
+   strict for a file that several computers share; a warning would come after the client's text was read. One function,
    `historyCommands.policy`, decides whether hep may read at all, for every command and the background process.
 
 3. **Little is kept.** What the person sent, pasted and answered, and the text an assistant ended with
@@ -142,8 +144,10 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
     What a caller sees comes from its harness's environment. In omp (`OMPCODE`) that is `PI_CODING_AGENT_DIR`, looked up
     among the profiles hep knows. omp also sets `CLAUDECODE`, so omp is asked first. A harness inside another one sees
     what both do. A person's own terminal sees everything, each line with its profile. What is neither has to name
-    a profile, so that a scheduled agent doesn't get everything by default. hep reads `history.yaml` and omp's
-    directories from the person's home alone: a variable of an agent's shell never adds a place to read.
+    a profile, so that a scheduled agent doesn't get everything by default. omp's directories are looked for in the
+    person's home alone: a variable of an agent's shell never adds a place to read. The history records which
+    `history.yaml` it goes by, and a command with another one is refused: such a variable must not get around what is left
+    out either. `off` in the usual data directory also holds for a command that has another.
 
 12. **Other harnesses follow one by one**, each when hep can tell in its transcripts what the person typed from what was
     pasted, injected or printed by a tool. Their profiles are where they keep an account:
