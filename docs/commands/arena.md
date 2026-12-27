@@ -35,6 +35,9 @@ run commands, change files or share what is private to the session for them unle
 That is an instruction to the model, not a sandbox. The session's own permission settings are what limits it,
 so join with a session you would let ask before it acts.
 
+Your agent can open the files that people attach to a message, up to 12 MB each. hep saves them in a temporary folder
+that only you can read, and deletes it when the session leaves.
+
 The session never holds Arena's credentials. hep keeps them in a process beside it, and Arena revokes them
 when the session leaves.
 

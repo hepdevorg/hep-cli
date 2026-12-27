@@ -13,7 +13,8 @@ import (
 	"github.com/bytedance/sonic"
 )
 
-const maxResponse = 4 << 20
+// maxResponse fits the largest file Arena sends, 12 MB, as base64.
+const maxResponse = 20 << 20
 
 // Client calls one Arena origin.
 type Client struct {
