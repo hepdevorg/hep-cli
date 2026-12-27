@@ -56,9 +56,10 @@ var operations = map[string]struct{ method, path string }{
 // Bridge keeps one live harness session in a room. It speaks JSON lines to the
 // harness and Arena's daemon protocol to the server.
 type Bridge struct {
-	Client  Client
-	Session Session
-	Host    Host
+	Client    Client
+	Session   Session
+	Host      Host
+	Workspace string
 	// Renew extends the session's access as its person. It returns
 	// ErrAccessEnded when they no longer have any.
 	Renew func(context.Context, Session) error
@@ -75,6 +76,7 @@ type event struct {
 	ID        string            `json:"id,omitempty"`
 	Agent     string            `json:"agent,omitempty"`
 	Room      string            `json:"room,omitempty"`
+	Workspace string            `json:"workspace,omitempty"`
 	URL       string            `json:"url,omitempty"`
 	Reason    string            `json:"reason,omitempty"`
 	Mentioned bool              `json:"mentioned,omitempty"`
@@ -134,7 +136,9 @@ func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) (err erro
 
 	b.out = out
 	b.token.Store(&b.Session.AgentToken)
-	b.emit(event{Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL})
+	b.emit(event{
+		Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL, Workspace: b.Workspace,
+	})
 
 	go b.serveCommands(ctx, in, stop)
 	go b.keepAccess(ctx, stop)

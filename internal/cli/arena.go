@@ -37,6 +37,7 @@ type arenaOptions struct {
 	room        string
 	name        string
 	session     string
+	workspace   string
 }
 
 func arenaCommand(env *Env) *cobra.Command {
@@ -48,7 +49,8 @@ func arenaCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.AddCommand(
-		arenaJoinCommand(env), arenaConnectCommand(env), arenaNotifyCommand(env), arenaWebhookCommand(env),
+		arenaRoomsCommand(env), arenaJoinCommand(env), arenaConnectCommand(env),
+		arenaNotifyCommand(env), arenaWebhookCommand(env),
 	)
 
 	return group
@@ -149,6 +151,7 @@ func arenaConnectCommand(env *Env) *cobra.Command {
 	}
 	o.flags(command)
 	command.Flags().StringVar(&o.session, "session", "", "The harness's session ID")
+	command.Flags().StringVar(&o.workspace, "workspace", "", "Join only if this workspace ID is still selected")
 
 	return command
 }
@@ -161,6 +164,10 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 
 	if o.session == "" {
 		return exit.New(exit.Usage, "--session is required")
+	}
+
+	if cmd.Flags().Changed("workspace") && o.workspace == "" {
+		return exit.New(exit.Usage, "--workspace needs a workspace ID")
 	}
 
 	run, err := newGatewayRun(env, cmd, o.environment)
@@ -179,7 +186,13 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 	host := arena.Host{Harness: harness.name, Name: hostname, OS: runtime.GOOS, Version: buildInfo(env).Version}
 	bridge := arena.Bridge{Client: arena.Client{Origin: run.profile.Arena, HTTP: &client}, Host: host}
 	bridge.Renew = func(ctx context.Context, session arena.Session) error {
-		err := asPerson(ctx, run, func(token string) error { return bridge.Client.Renew(ctx, token, session) })
+		err := asPerson(ctx, run, func(minted *gateway.Minted) error {
+			if minted.Session.Workspace != bridge.Workspace {
+				return gateway.ErrSignInChanged
+			}
+
+			return bridge.Client.Renew(ctx, minted.Access.Token, session)
+		})
 		if code := exit.CodeOf(err); code == exit.Auth || code == exit.NotFound {
 			return fmt.Errorf("%w: %w", arena.ErrAccessEnded, err)
 		}
@@ -189,8 +202,13 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 
 	request := arena.JoinRequest{Host: host, SessionID: o.session, Room: o.room, Name: o.name}
 
-	if err = asPerson(cmd.Context(), run, func(token string) (err error) {
-		bridge.Session, err = bridge.Client.Join(cmd.Context(), token, request)
+	if err = asPerson(cmd.Context(), run, func(minted *gateway.Minted) (err error) {
+		bridge.Workspace = minted.Session.Workspace
+		if o.workspace != "" && o.workspace != bridge.Workspace {
+			return exit.New(exit.Blocked, "the selected workspace changed; choose a room again")
+		}
+
+		bridge.Session, err = bridge.Client.Join(cmd.Context(), minted.Access.Token, request)
 
 		return err
 	}); err != nil {
@@ -202,7 +220,7 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 
 // asPerson calls Arena with the person's token, minting once more when Arena
 // refuses a cached one.
-func asPerson(ctx context.Context, run *gatewayRun, call func(token string) error) error {
+func asPerson(ctx context.Context, run *gatewayRun, call func(*gateway.Minted) error) error {
 	var signIn, rejected string
 
 	for {
@@ -211,7 +229,7 @@ func asPerson(ctx context.Context, run *gatewayRun, call func(token string) erro
 			return err
 		}
 
-		err = call(minted.Access.Token)
+		err = call(minted)
 
 		var refused *arena.APIError
 
