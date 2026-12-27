@@ -37,6 +37,9 @@ const (
 	// historyIdle is how long after the last work the background process starts
 	// itself anew, which gives back the model and every text it read.
 	historyIdle = 30 * time.Second
+	// historyMine is how often an idle process looks whether its PID file is still
+	// its own.
+	historyMine = time.Hour
 	// historyCallMax bounds a call: a quote of 1 MiB, escaped.
 	historyCallMax = 8 << 20
 	// historyAckWait is how long a command waits for the background process to
@@ -217,7 +220,7 @@ func (c historyCommands) serve(ctx context.Context, lockFile, socketFile int) (e
 	defer stop()
 
 	s := &historyServer{
-		c: c, log: log, resident: newHistoryResident(work, c), stop: stop, since: time.Now(), place: place,
+		c: c, log: log, resident: newHistoryResident(work, c), stop: stop, since: time.Now(), place: place, lock: lock,
 	}
 	s.version, s.build = c.build()
 
@@ -253,7 +256,7 @@ func (c historyCommands) start(ctx context.Context, place daemon.Place) (*daemon
 	}
 
 	// Nothing may run while it is off, or before the first search began it.
-	if _, err = c.policy(); err == nil {
+	if _, err = c.policy(ctx); err == nil {
 		var (
 			dir   string
 			found bool
@@ -296,6 +299,7 @@ type historyServer struct {
 	stop     context.CancelFunc
 	since    time.Time
 	place    daemon.Place
+	lock     *daemon.Lock
 	// version and build are this program's, taken at the start: an update can
 	// put another file in its place.
 	version, build string
@@ -337,12 +341,19 @@ func (s *historyServer) run(ctx context.Context, listener *net.UnixListener, ren
 
 			due = s.resident.dirty.Load()
 		case <-quiet.C:
-			if due = s.resident.used.Load(); !due {
-				lean() // Only `status` or nothing at all came since it renewed itself.
+			due = s.resident.used.Load()
+
+			switch {
+			case !s.lock.Mine():
+				s.stop() // Nobody can find it any more.
+			case due:
+				quiet.Reset(idle) // for when it is not idle just now
+			default:
+				quiet.Reset(historyMine)
 			}
 		}
 
-		if !due || !s.resident.idle() {
+		if !due || ctx.Err() != nil || !s.resident.idle() {
 			continue
 		}
 
@@ -394,12 +405,16 @@ func (s *historyServer) accept(ctx context.Context, listener *net.UnixListener, 
 
 			s.resident.busy.Add(1)
 			calls.Go(func() {
-				defer func() {
-					s.resident.busy.Add(-1)
-					s.resident.beats()
-				}()
+				asked := s.serve(ctx, conn)
 
-				s.serve(ctx, conn)
+				s.resident.busy.Add(-1)
+
+				// Who only looks at `status` doesn't keep it from being idle.
+				if asked {
+					s.resident.beats()
+				} else if !s.resident.used.Load() {
+					lean()
+				}
 			})
 		}
 	}()
@@ -407,8 +422,8 @@ func (s *historyServer) accept(ctx context.Context, listener *net.UnixListener, 
 	return done
 }
 
-// serve answers one call.
-func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) {
+// serve answers one call, and reports whether that was a question.
+func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) (asked bool) {
 	defer conn.Close() //nolint:errcheck // The caller has its answer, or is gone.
 
 	begun := time.Now()
@@ -417,7 +432,7 @@ func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) {
 
 	line, err := bufio.NewReader(io.LimitReader(conn, historyCallMax)).ReadBytes('\n')
 	if err != nil {
-		return
+		return false
 	}
 
 	reply := func(r historyReply) {
@@ -432,7 +447,7 @@ func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) {
 	if sonic.Unmarshal(line, &call) != nil {
 		reply(historyReply{Refused: "version"})
 
-		return
+		return false
 	}
 
 	switch call.Op {
@@ -441,11 +456,11 @@ func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) {
 		s.stop()
 		reply(historyReply{Taken: true})
 
-		return
+		return false
 	case "state":
 		reply(historyReply{Taken: true, State: s.state()})
 
-		return
+		return false
 	}
 
 	paths, err := s.c.paths()
@@ -454,11 +469,11 @@ func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) {
 	case call.Protocol != historyProtocol || call.Build != s.build || call.Op != "ask" || call.Ask == nil:
 		reply(historyReply{Refused: "version"})
 
-		return
+		return false
 	case err != nil || call.Place != paths:
 		reply(historyReply{Refused: "place"})
 
-		return
+		return false
 	}
 
 	reply(historyReply{Taken: true})
@@ -473,6 +488,8 @@ func (s *historyServer) serve(ctx context.Context, conn *net.UnixConn) {
 	}
 
 	s.log.Add("answered in %d ms: %s", time.Since(begun).Milliseconds(), code.Name())
+
+	return true
 }
 
 func (s *historyServer) ask(ctx context.Context, conn *net.UnixConn, ask *historyAsk) (reply historyReply) {
@@ -696,7 +713,7 @@ func (c historyCommands) ask(ctx context.Context, ask *historyAsk) (*historyAnsw
 
 	// What only the caller's environment allows, or says, comes first: nothing
 	// starts while it is off.
-	policy, err := c.policy()
+	policy, err := c.policy(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -858,6 +875,10 @@ func (c historyCommands) running(ctx context.Context, place daemon.Place) (*daem
 			return at, err
 		}
 
+		if at.Elsewhere() {
+			return nil, &historyUnavailable{why: "it runs in another container"}
+		}
+
 		select {
 		case <-again.C:
 		case <-limit.C:
@@ -880,6 +901,10 @@ func (c historyCommands) shutdown() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			place, err := c.place()
 			if err != nil {
+				return err
+			}
+
+			if err = place.Settle(2 * historyAckWait); err != nil {
 				return err
 			}
 
@@ -926,6 +951,10 @@ func (c historyCommands) state(ctx context.Context) (*historyBackground, error) 
 	}
 
 	at, err := place.Find()
+	if err == nil && at != nil && at.Elsewhere() {
+		return &historyBackground{Running: true, Doing: "it runs in another container"}, nil
+	}
+
 	if err != nil || at == nil || at.Socket == "" {
 		return &historyBackground{}, err
 	}

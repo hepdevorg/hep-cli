@@ -1042,3 +1042,48 @@ func TestHistoryConfigurationStopsAReading(t *testing.T) {
 		})
 	}
 }
+
+// Regression: someone deletes the state directory, and the process there stays for
+// good beside the next one, where shutdown and off don't find it.
+func TestHistoryBackgroundWithoutItsFiles(t *testing.T) {
+	m := newMachine(t)
+	m.program.Idle = 500
+	m.save()
+	m.transcript("s1", m.messages("s1", 0, 1)...)
+	m.find("kumquat")
+
+	first := m.pid()
+
+	if err := os.RemoveAll(m.state()); err != nil {
+		t.Fatal(err)
+	}
+
+	m.find("kumquat")
+
+	if m.pid() == 0 || m.pid() == first {
+		t.Fatalf("after the files are gone runs %d, before it %d", m.pid(), first)
+	}
+
+	eventually(t, "the first one ends", func() bool { return syscall.Kill(first, 0) != nil })
+	eventually(t, "the second renews itself", func() bool { return strings.Contains(m.log(), "renewed true") })
+
+	if len(m.find("kumquat").Hits) != 1 {
+		t.Error("the second one does not answer")
+	}
+}
+
+// Regression: who looks at `status` again and again keeps the process from being
+// idle, with the model and all texts.
+func TestHistoryStatusIsNoWork(t *testing.T) {
+	m := newMachine(t)
+	m.program.Idle = 1500
+	m.save()
+	m.transcript("s1", m.messages("s1", 0, 1)...)
+	m.find("kumquat")
+
+	eventually(t, "it renews itself", func() bool {
+		m.hep("status")
+
+		return strings.Contains(m.log(), "renewed true")
+	})
+}

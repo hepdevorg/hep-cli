@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,8 @@ type historyConfig struct {
 		Exclude []string `yaml:"exclude"`
 	} `yaml:"harnesses"`
 	ExcludeProjects []string `yaml:"exclude_projects"`
+	// Profiles are those that are read; nil is all.
+	Profiles []string `yaml:"profiles"`
 	// LinkedProfiles are groups of profiles that see each other's conversations.
 	LinkedProfiles [][]string `yaml:"linked_profiles"`
 }
@@ -40,6 +43,9 @@ type historyPolicy struct {
 	left    [][]string
 	links   [][]string
 	sources history.Sources
+	// chosen is the one profile `hep history setup` was told to read, while that
+	// still limits what is read.
+	chosen string
 }
 
 // historyKept is what outlives `hep history off`: that it is off, and what the
@@ -65,12 +71,18 @@ func (c historyCommands) configPath() (string, error) {
 type historyBound struct {
 	Config   string   `json:"config,omitempty"`
 	Projects []string `json:"projects,omitempty"`
+	// Profile is the one that `hep history setup` was told to read, which hep had
+	// until v0.1.39 and which promised to read no other. It counts until
+	// history.yaml has profiles. Unknown is a choice that could not be read.
+	Profile string `json:"profile,omitempty"`
+	Unknown bool   `json:"profile_unknown,omitempty"`
 }
 
 // The files of hep's own beside the history's directory, which outlive `off`.
 const (
 	historyKeptFile  = "-off.json"
 	historyBoundFile = "-settings.json"
+	historyLockFile  = ".lock"
 )
 
 // places are the directories whose off and settings count: the history's, and
@@ -153,7 +165,7 @@ var (
 // policy is the one check of whether anything may be read: every command, and
 // the background process before every answer and every reading, starts here. An
 // error means nothing is read.
-func (c historyCommands) policy() (*historyPolicy, error) {
+func (c historyCommands) policy(ctx context.Context) (*historyPolicy, error) {
 	path, err := c.configPath()
 	if err != nil {
 		return nil, err
@@ -191,7 +203,18 @@ func (c historyCommands) policy() (*historyPolicy, error) {
 		return nil, err
 	}
 
-	fresh := historyBound{Config: path, Projects: bound.Projects}
+	fresh := *bound
+	fresh.Config = path
+
+	if bound.Config == "" {
+		if err = c.choice(ctx, &fresh); err != nil && settings.Profiles == nil {
+			return nil, errHistoryChoice(err) // The next command tries again.
+		}
+	}
+
+	if err = policy.limit(settings.Profiles, &fresh); err != nil {
+		return nil, wrong(err)
+	}
 
 	for i, project := range settings.ExcludeProjects {
 		if rest, ok := strings.CutPrefix(project, "~/"); ok {
@@ -221,7 +244,7 @@ func (c historyCommands) policy() (*historyPolicy, error) {
 		policy.left = append(policy.left, names)
 	}
 
-	if bound.Config == path && len(fresh.Projects) == len(bound.Projects) {
+	if bound.Config == path && len(fresh.Projects) == len(bound.Projects) { // nothing is new
 		return policy, nil
 	}
 
@@ -236,6 +259,120 @@ func (c historyCommands) policy() (*historyPolicy, error) {
 	}
 
 	return policy, writeHistoryFile(dir+historyBoundFile, fresh)
+}
+
+func errHistoryChoice(err error) error {
+	return exit.With(
+		exit.Blocked,
+		fmt.Errorf("hep history reads nothing: it can't tell which omp profile you chose with "+
+			"`hep history setup`, and that one only is to be read. Name it under profiles in history.yaml, for example "+
+			"profiles: [omp/default], or write [all]: %w", err),
+	)
+}
+
+// choice takes the profile over that the person chose with `hep history setup`.
+// It is an error when that can't be read, or now means other conversations.
+func (c historyCommands) choice(ctx context.Context, bound *historyBound) error {
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	if found, err := history.Exists(dir); err != nil || !found {
+		return err
+	}
+
+	var key []byte
+	if !c.hooks().Plain {
+		if key, _, err = c.key(dir); err != nil {
+			return err
+		}
+	}
+
+	profile, sessions, err := history.Chosen(ctx, dir, key)
+	if err != nil || profile == "" {
+		return err
+	}
+
+	home, err := c.env.Source.Home()
+	if err != nil {
+		return err
+	}
+
+	from, err := historySources(home, nil)
+	if err != nil {
+		return err
+	}
+
+	for _, source := range from.List {
+		if source.ID == "omp/"+profile && source.Sessions == filepath.Clean(sessions) {
+			bound.Profile = source.ID
+
+			return nil
+		}
+	}
+
+	return errors.New("its conversations are not where they were then")
+}
+
+// rememberChoice keeps the choice while the history that has it is deleted.
+func (c historyCommands) rememberChoice(ctx context.Context) error {
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	path := dir + historyBoundFile
+
+	bound := &historyBound{}
+	if readHistoryFile(path, bound) == nil && bound.Config != "" {
+		return nil
+	}
+
+	if bound.Config, err = c.configPath(); err != nil {
+		return err
+	}
+
+	bound.Unknown = c.choice(ctx, bound) != nil
+
+	return writeHistoryFile(path, bound)
+}
+
+// limit leaves the profiles to read: those named in history.yaml, else the one
+// chosen with `hep history setup`, else all.
+func (p *historyPolicy) limit(named []string, bound *historyBound) error {
+	switch {
+	case named == nil && bound.Unknown:
+		return errors.New(
+			"hep could not tell which omp profile you chose with `hep history setup`, and that one only " +
+				"is to be read; name it under profiles, or write [all]",
+		)
+	case named == nil && bound.Profile != "":
+		named, p.chosen = []string{bound.Profile}, bound.Profile
+	case named == nil, slices.Equal(named, []string{"all"}):
+		return nil
+	}
+
+	// None of omp's is read then, whichever they are.
+	if len(p.sources.List) == 0 {
+		return nil
+	}
+
+	for i, id := range named {
+		if !p.find(id) {
+			return fmt.Errorf(
+				"profiles, entry %d: hep finds no such profile; write one as omp/default, or [all] alone",
+				i+1,
+			)
+		}
+	}
+
+	p.sources.List = slices.DeleteFunc(p.sources.List, func(source history.Source) bool {
+		return !slices.Contains(named, source.ID)
+	})
+	p.sources.Sure = true
+
+	return nil
 }
 
 // bound is what the history goes by. It is an error when it is off, or goes by
@@ -343,6 +480,10 @@ func readHistoryConfig(path string) (*historyConfig, error) {
 	}
 
 	known := strings.Join(historyHarnesses, ", ")
+
+	if settings.Profiles != nil && len(settings.Profiles) == 0 {
+		return nil, errors.New("profiles is empty; name those to read, or write [all]")
+	}
 
 	for _, name := range settings.Harnesses.Exclude {
 		if !slices.Contains(historyHarnesses, name) {
@@ -565,8 +706,7 @@ func (p *historyPolicy) visible(caller historyCaller) ([]string, error) {
 		return nil, exit.New(exit.Blocked, "hep history doesn't read the profile this runs in ("+
 			terminalText(
 				strings.Join(caller.Inside, ", "),
-			)+"), and shows it no other; it reads omp's profiles below ~/.omp. A person can "+
-			"link profiles in history.yaml")
+			)+"), and shows it no other. A person can add it under profiles, or link it, in history.yaml")
 	}
 
 	return seen, nil

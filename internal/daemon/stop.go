@@ -14,6 +14,10 @@ import (
 // that ran, nil for none.
 func (p Place) Stop(ask func(*Running) error) (*Running, error) {
 	ran, err := p.Find()
+	if err == nil && ran != nil && ran.Elsewhere() {
+		err = ErrElsewhere
+	}
+
 	if err != nil || ran == nil || ran.Socket == "" {
 		return nil, err
 	}
@@ -62,6 +66,14 @@ func (p Place) TakeOver(ask func(*Running) error) (*Lock, *Running, error) {
 
 	end := time.Now().Add(15 * time.Second)
 
+	// Commands that would start another one wait meanwhile. Without it, it only
+	// takes longer.
+	if leave, err := p.Gate(5 * time.Second); err == nil {
+		defer leave()
+	} else if !errors.Is(err, ErrLate) {
+		return nil, nil, err
+	}
+
 	for {
 		ran, err := p.Stop(ask)
 		if err != nil {
@@ -91,4 +103,29 @@ func (p Place) TakeOver(ask func(*Running) error) (*Lock, *Running, error) {
 			return nil, ended, exit.With(exit.Blocked, errors.Join(errors.New("another hep is at work on it"), err))
 		}
 	}
+}
+
+// Settle waits until a daemon that is starting listens or has given up, so that
+// Stop finds it. It creates nothing.
+func (p Place) Settle(wait time.Duration) error {
+	if _, err := os.Stat(p.Dir); err != nil {
+		return ignoreMissing(err)
+	}
+
+	leave, err := p.Gate(wait) // who starts one holds it
+	if err != nil {
+		return err
+	}
+	defer leave()
+
+	err = until(wait, func() (bool, error) {
+		now, err := p.Find()
+
+		return err != nil || now == nil || now.Elsewhere() || now.Socket != "", err
+	})
+	if errors.Is(err, ErrLate) {
+		return nil // another command holds it, to delete something
+	}
+
+	return err
 }

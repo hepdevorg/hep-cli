@@ -34,9 +34,12 @@ type historyStatus struct {
 	Started bool `json:"started"`
 	// Complete is false until every conversation there was is in, with what the
 	// search by meaning needs.
-	Complete bool              `json:"complete"`
-	Config   string            `json:"config"`
-	Reads    []string          `json:"reads,omitempty"`
+	Complete bool     `json:"complete"`
+	Config   string   `json:"config"`
+	Reads    []string `json:"reads,omitempty"`
+	// Limit is the one profile the person chose with `hep history setup`, which
+	// hep had until v0.1.39.
+	Limit    string            `json:"limited_to,omitempty"`
 	File     string            `json:"file,omitempty"`
 	Bytes    int64             `json:"file_bytes,omitempty"`
 	Model    string            `json:"model,omitempty"`
@@ -82,7 +85,7 @@ func (c historyCommands) report(ctx context.Context) (status *historyStatus, err
 		return nil, err
 	}
 
-	policy, err := c.policy()
+	policy, err := c.policy(ctx)
 	if err != nil {
 		status.On, status.Why = false, err.Error()
 	}
@@ -99,11 +102,15 @@ func (c historyCommands) report(ctx context.Context) (status *historyStatus, err
 				status.Reads = append(status.Reads, source.ID)
 			}
 		}
+
+		if visible == nil || slices.Contains(visible, policy.chosen) {
+			status.Limit = policy.chosen
+		}
 	}
 
 	run, err := c.open(ctx, policy)
 	if errors.Is(err, history.ErrNone) {
-		return status, nil
+		return status, c.reportKept(status, visible)
 	}
 
 	if err != nil {
@@ -140,15 +147,7 @@ func (c historyCommands) report(ctx context.Context) (status *historyStatus, err
 		return err == nil && out
 	})
 
-	if visible != nil {
-		// Whose they are is not known, so an agent gets their number only.
-		status.Hidden = len(status.Excluded.Projects) + len(status.Excluded.Sessions)
-		status.Excluded = &history.Excluded{Projects: []string{}, Sessions: []string{}}
-	}
-
-	for i, directory := range status.Excluded.Projects {
-		status.Excluded.Projects[i] = redact.Credentials(directory)
-	}
+	status.hide(visible)
 
 	if !c.hooks().Plain {
 		_, location, err := c.key(dir)
@@ -160,6 +159,34 @@ func (c historyCommands) report(ctx context.Context) (status *historyStatus, err
 	}
 
 	return status, status.measure(dir)
+}
+
+// reportKept adds what is left out while there is no history.
+func (c historyCommands) reportKept(status *historyStatus, visible []string) error {
+	kept, err := c.kept()
+	if err != nil {
+		return nil //nolint:nilerr // Why says it.
+	}
+
+	status.Excluded = &history.Excluded{
+		Projects: append([]string{}, kept.Projects...),
+		Sessions: append([]string{}, kept.Sessions...),
+	}
+	status.hide(visible)
+
+	return nil
+}
+
+// hide leaves an agent the number of what is left out: whose it is is not known.
+func (s *historyStatus) hide(visible []string) {
+	if visible != nil {
+		s.Hidden = len(s.Excluded.Projects) + len(s.Excluded.Sessions)
+		s.Excluded = &history.Excluded{Projects: []string{}, Sessions: []string{}}
+	}
+
+	for i, directory := range s.Excluded.Projects {
+		s.Excluded.Projects[i] = redact.Credentials(directory)
+	}
 }
 
 func (s *historyStatus) measure(dir string) error {
@@ -200,7 +227,7 @@ func (s *historyStatus) write(out io.Writer) error {
 	case s.Complete:
 		fmt.Fprintln(out, "hep history is on.")
 	default:
-		fmt.Fprintln(out, "hep history is on, and still reads what there was when it started.")
+		fmt.Fprintln(out, "hep history is on, and has not taken in everything yet.")
 	}
 
 	for _, id := range s.Reads {
@@ -208,9 +235,20 @@ func (s *historyStatus) write(out io.Writer) error {
 	}
 
 	fmt.Fprintf(out, "Settings   %s\n", terminalText(s.Config))
-	s.Background.write(out)
+
+	if s.Limit != "" {
+		fmt.Fprintf(
+			out,
+			"Limit      only %s, as chosen with `hep history setup`; `profiles` in the settings changes it\n",
+			terminalText(s.Limit),
+		)
+	}
+
+	s.Background.write(out, s.On)
 
 	if !s.Started {
+		s.writeLeftOut(out)
+
 		return nil
 	}
 
@@ -240,17 +278,7 @@ func (s *historyStatus) write(out io.Writer) error {
 			count(p.Messages, "message"))
 	}
 
-	for _, left := range slices.Concat(s.Excluded.Projects, s.Excluded.Sessions) {
-		fmt.Fprintf(out, "Left out   %s\n", folder(left))
-	}
-
-	if s.Hidden > 0 {
-		fmt.Fprintf(
-			out,
-			"Left out   projects or sessions: %d; `hep history status` in your own terminal lists them\n",
-			s.Hidden,
-		)
-	}
+	s.writeLeftOut(out)
 
 	if s.Pending > 0 {
 		fmt.Fprintf(out, "Preparing  %s can only be found by exact words so far\n", count(s.Pending, "message"))
@@ -263,9 +291,36 @@ func (s *historyStatus) write(out io.Writer) error {
 	return nil
 }
 
-func (b *historyBackground) write(out io.Writer) {
+func (s *historyStatus) writeLeftOut(out io.Writer) {
+	if s.Excluded != nil {
+		for _, left := range slices.Concat(s.Excluded.Projects, s.Excluded.Sessions) {
+			fmt.Fprintf(out, "Left out   %s\n", folder(left))
+		}
+	}
+
+	if s.Hidden > 0 {
+		fmt.Fprintf(
+			out,
+			"Left out   projects or sessions: %d; `hep history status` in your own terminal lists them\n",
+			s.Hidden,
+		)
+	}
+}
+
+func (b *historyBackground) write(out io.Writer, on bool) {
 	if !b.Running {
-		fmt.Fprintln(out, "Process    no background process runs; a search starts it")
+		text := "Process    no background process runs"
+		if on {
+			text += "; a search starts it"
+		}
+
+		fmt.Fprintln(out, text)
+
+		return
+	}
+
+	if b.PID == 0 {
+		fmt.Fprintln(out, "Process    "+terminalText(b.Doing))
 
 		return
 	}
@@ -329,6 +384,10 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 	err = c.quietly(func(lock *daemon.Lock) error {
 		if !kept.Off {
 			lost = errors.Join(lost, c.remember(cmd.Context(), kept))
+
+			if err := c.rememberChoice(cmd.Context()); err != nil {
+				return err
+			}
 		}
 
 		// Off first: whatever fails after this, nothing is read any more.
@@ -403,7 +462,7 @@ func (c historyCommands) remove(dir string, gone bool) error {
 		return err
 	}
 
-	unlock, err := gateway.LockFile(filepath.Join(dir, "begin.lock"), "starting hep history", time.Second)
+	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", time.Second)
 	if err != nil {
 		return err
 	}
@@ -487,7 +546,7 @@ func (c historyCommands) on() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			text := "hep history is not off."
 
-			_, err := c.policy()
+			_, err := c.policy(cmd.Context())
 			if errors.Is(err, errHistoryOff) || errors.Is(err, errHistoryOther) {
 				if !c.interactive() {
 					return exit.New(exit.Blocked, "turning hep history on again needs a person at a terminal")
@@ -508,7 +567,7 @@ func (c historyCommands) on() *cobra.Command {
 				}
 
 				text = "hep history is on again. The next search starts it."
-				_, err = c.policy()
+				_, err = c.policy(cmd.Context())
 			}
 
 			if err != nil {

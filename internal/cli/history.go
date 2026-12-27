@@ -2,6 +2,7 @@ package cli
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/daemon"
 	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/history"
 	"github.com/hepdevorg/hep-cli/internal/redact"
 )
@@ -290,7 +292,7 @@ func (c historyCommands) search() *cobra.Command {
 			}
 
 			if answer.First {
-				if err = c.tell(cmd.ErrOrStderr()); err != nil {
+				if err = c.tell(cmd.Context(), cmd.ErrOrStderr()); err != nil {
 					return err
 				}
 			}
@@ -308,8 +310,8 @@ func (c historyCommands) search() *cobra.Command {
 }
 
 // tell says once what hep history reads and where to change that.
-func (c historyCommands) tell(w io.Writer) error {
-	policy, err := c.policy()
+func (c historyCommands) tell(ctx context.Context, w io.Writer) error {
+	policy, err := c.policy(ctx)
 	if err != nil {
 		return err
 	}
@@ -326,16 +328,20 @@ func (c historyCommands) tell(w io.Writer) error {
 
 	model := c.hooks().Model
 
+	profiles := count(len(policy.sources.List), "profile") + ", each seen by itself only"
+	if policy.chosen != "" {
+		profiles = "of the profile " + terminalText(
+			policy.chosen,
+		) + " only, as you chose with `hep history setup`; to read " +
+			"others, list them under profiles in the file below"
+	}
+
 	fmt.Fprintf(
 		w,
-		"hep: hep history reads your agent conversations on this computer from now on: omp's, %s, each seen by "+
-			"itself only. It keeps your messages and your assistants' final answers, encrypted, in %s; secrets are masked as far as hep "+
+		"hep: hep history reads your agent conversations on this computer from now on: omp's, %s. It keeps your messages and your assistants' final answers, encrypted, in %s; secrets are masked as far as hep "+
 			"recognizes them. A background process does this, and downloads the search model %s once (%.0f MB, from "+
 			"huggingface.co). Say what to leave out in %s; `hep history off` deletes it all and keeps it off.\n",
-		count(
-			len(policy.sources.List),
-			"profile",
-		),
+		profiles,
 		terminalText(dir),
 		model.Name,
 		float64(model.Size())/1e6,
@@ -807,7 +813,7 @@ func (c historyCommands) sure(cmd *cobra.Command, yes bool, question string) err
 }
 
 func (c historyCommands) runForget(cmd *cobra.Command, session, directory string, yes bool) (err error) {
-	policy, err := c.policy()
+	policy, err := c.policy(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -853,15 +859,7 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 
 	run, err := c.open(cmd.Context(), policy)
 	if errors.Is(err, history.ErrNone) {
-		// Leaving something out before the first search makes an empty history that
-		// knows it. Nothing is read for that.
-		if !c.isThere(left, there, visible) {
-			return c.nothingThere(left, there, visible, nil)
-		}
-
-		if err = c.begin(cmd.Context()); err == nil {
-			run, err = c.open(cmd.Context(), policy)
-		}
+		return c.leaveOutEarly(cmd, left, there, visible, yes)
 	}
 
 	if err != nil {
@@ -1005,6 +1003,77 @@ func (c historyCommands) forgetNow(
 	if copies != "" {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), copies)
 	}
+
+	return err
+}
+
+// leaveOutEarly is a forget before the first search. It notes what the history is
+// to begin with, and begins none.
+func (c historyCommands) leaveOutEarly(
+	cmd *cobra.Command, left *history.Excluded, there []history.Session, visible []string, yes bool,
+) error {
+	if !c.isThere(left, there, visible) {
+		return c.nothingThere(left, there, visible, nil)
+	}
+
+	what := "that session"
+	if len(left.Projects) > 0 {
+		what = folder(left.Projects[0])
+	}
+
+	if err := c.sure(cmd, yes, "Nothing is stored yet. Never read "+what+"?"); err != nil {
+		return err
+	}
+
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if found, err := history.Exists(dir); err != nil || found {
+		return errors.Join(err, exit.New(exit.Blocked, "a search has started hep history meanwhile; run this again"))
+	}
+
+	kept, err := c.kept()
+	if err != nil {
+		return err
+	}
+
+	if kept.Off {
+		return errHistoryOff
+	}
+
+	for _, name := range left.Projects {
+		if !slices.Contains(kept.Projects, name) {
+			kept.Projects = append(kept.Projects, name)
+		}
+	}
+
+	for _, id := range left.Sessions {
+		if !slices.Contains(kept.Sessions, id) {
+			kept.Sessions = append(kept.Sessions, id)
+		}
+	}
+
+	if err = c.keep(kept); err != nil {
+		return err
+	}
+
+	if jsonOutput(cmd) {
+		return historyJSON(cmd, history.Forgotten{Copies: []string{}})
+	}
+
+	_, err = fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Nothing was stored yet, so nothing was deleted. hep history will never read %s.\n",
+		what,
+	)
 
 	return err
 }

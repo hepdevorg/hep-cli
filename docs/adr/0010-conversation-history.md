@@ -28,6 +28,11 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    [ADR 0008](0008-dream-runs-on-your-own-connection.md). As there, an agent that drives the person's own terminal can
    still type `y`: this narrows it and does not rule it out.
 
+   *Who ran `setup`* chose one profile and was told "No other profile". That promise outlives the command: hep takes the
+   choice over from the old index as a limit, before it reads anything, and says so once. Only `profiles` in history.yaml
+   changes it. The limit is in hep's own file, because history.yaml is not hep's to write. If the choice can't be
+   read, or its directory is another one now, hep reads nothing until the person names a profile.
+
    `~/.config/hep/history.yaml` is the person's: hep reads it and never writes it, because people keep it in dotfile
    repositories or make it read-only. So what `off` and `forget` record is in hep's data directory. A mistake
    in the file stops everything: a line hep doesn't understand may be the one that leaves a client out. So a project that
@@ -123,7 +128,9 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
 
     *Exactly one.* A POSIX record lock on the PID file decides, not the number in it: the lock ends with the process and
     the kernel names its holder, so a signal never goes to a stranger, and nothing left by a crash blocks the next start.
-    Commands that start it queue at a lock of the directory.
+    Commands that start it queue at a lock of the directory. A process whose PID file is gone or another one's ends
+    itself, when it renews itself and once an hour: nobody could find it. Before Linux 5.11 a renewal also loses the lock;
+    it is taken again then, or the process ends.
 
     *Its socket* is private to the person, asks the kernel who is at the other end, and answers only what the commands
     show. Nothing listens on the network. A process of another build is replaced, a newer release never by an older one,

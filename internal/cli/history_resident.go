@@ -159,7 +159,7 @@ func (r *historyResident) obey(ctx context.Context, policy *historyPolicy) error
 
 // watch looks a few times a second whether the reading that goes on still goes by
 // the configuration, and ends it when it doesn't: nobody may ask for long.
-func (r *historyResident) watch(policy *historyPolicy) func() {
+func (r *historyResident) watch(ctx context.Context, policy *historyPolicy) func() {
 	last := time.Now()
 
 	return func() {
@@ -169,7 +169,7 @@ func (r *historyResident) watch(policy *historyPolicy) func() {
 
 		last = time.Now()
 
-		if now, err := r.c.policy(); err != nil || !reflect.DeepEqual(now, policy) {
+		if now, err := r.c.policy(ctx); err != nil || !reflect.DeepEqual(now, policy) {
 			r.current.Load().stop()
 		}
 	}
@@ -224,7 +224,7 @@ func (r *historyResident) read(n int64) {
 	now := &historyCycle{stop: stop, begun: make(chan struct{}), ended: make(chan struct{})}
 	r.current.Store(now)
 
-	policy, err := r.c.policy()
+	policy, err := r.c.policy(ctx)
 	if err == nil {
 		now.policy = policy
 	}
@@ -266,7 +266,7 @@ func (r *historyResident) cycle(ctx context.Context, policy *historyPolicy, n in
 		}
 	}
 
-	run.Check = r.watch(policy)
+	run.Check = r.watch(ctx, policy)
 
 	r.say(func(w *historyWork) { w.Step, w.Done, w.Of, w.Err = historyReading, 0, 0, nil })
 
@@ -374,7 +374,7 @@ func (r *historyResident) fetch(n int64) {
 }
 
 func (r *historyResident) fetchNow() (err error) {
-	policy, err := r.c.policy()
+	policy, err := r.c.policy(r.ctx)
 	if err != nil {
 		return err
 	}

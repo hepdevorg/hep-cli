@@ -6,9 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
@@ -108,10 +105,7 @@ func (c historyCommands) begin(ctx context.Context) error {
 		return err
 	}
 
-	_, err = os.Lstat(dir)
-	mine := errors.Is(err, fs.ErrNotExist)
-
-	unlock, err := gateway.LockFile(filepath.Join(dir, "begin.lock"), "starting hep history", 5*time.Second)
+	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", 5*time.Second)
 	if err != nil {
 		return err
 	}
@@ -122,10 +116,6 @@ func (c historyCommands) begin(ctx context.Context) error {
 	kept, err := c.kept()
 	if err == nil && kept.Off {
 		err = errHistoryOff
-
-		if mine { // `off` has just deleted it; it stays deleted
-			err = errors.Join(err, os.RemoveAll(dir))
-		}
 	}
 
 	if found, e := history.Exists(dir); err != nil || e != nil || found {
@@ -160,7 +150,7 @@ func (c historyCommands) begin(ctx context.Context) error {
 	}
 
 	// From the first moment it goes by this command's history.yaml.
-	if _, err = c.policy(); err != nil {
+	if _, err = c.policy(ctx); err != nil {
 		return err
 	}
 
@@ -172,7 +162,7 @@ func (c historyCommands) begin(ctx context.Context) error {
 func (c historyCommands) answer(
 	ctx context.Context, ask *historyAsk, resident *historyResident,
 ) (answer *historyAnswer, err error) {
-	policy, err := c.policy()
+	policy, err := c.policy(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -315,11 +305,14 @@ func (r *historyRun) search(ctx context.Context, question string, resident *hist
 	told, err := r.Setting(historyTold)
 
 	switch {
-	case err != nil || told != "" || r.busy: // Not written down, it is said the next time.
+	case err != nil || told != "" || r.busy:
 	case resident != nil:
 		return &historyAnswer{Found: found, First: resident.first()}, nil
 	default:
-		err = r.Set(historyTold, "1")
+		// Not written down, it is said once more.
+		if err = r.Set(historyTold, "1"); history.Busy(err) {
+			err = nil
+		}
 	}
 
 	return &historyAnswer{Found: found, First: told == ""}, err

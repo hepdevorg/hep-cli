@@ -42,6 +42,7 @@ harnesses:
   exclude: [omp]             # omp, claude, codex, pi, opencode, kiro, gemini; only omp is read so far
 exclude_projects:            # these directories and all below them, in every profile
   - ~/src/client
+profiles: [omp/hep, omp/work] # read these only; [all] or no line is every profile
 linked_profiles:             # profiles that see each other
   - [omp/hep, omp/hep-qa]
 ```
@@ -53,6 +54,7 @@ What hep doesn't understand stops all reading and answering with exit 6 (`blocke
 mistake doesn't read what you meant to leave out:
 
 - an unknown key, a wrong or missing value, or an empty file;
+- a profile under `profiles` that hep doesn't find;
 - a path that is not absolute (`~/` is fine), or a pattern such as `~/src/cl*`;
 - a directory that doesn't exist and has no conversation, which is probably misspelled. One that hep found once
   stays right, also after you delete it. In a file that several computers share, name only what each of them has.
@@ -61,6 +63,12 @@ hep can't notice a line that is missing, or a wrong name that also exists.
 
 A history goes by one `history.yaml`: the one its first command had. A command with another `XDG_CONFIG_HOME`, as an agent's
 shell can have, is refused with exit 6. If you moved the file, run `hep history on` in your terminal.
+
+**If you used `hep history setup`** (hep v0.1.37 to v0.1.39): it promised to read the one profile you chose and no other,
+and that stays so. `hep history status` shows it as `Limit`, and the first search after the update says it once. To
+read more, write `profiles` in history.yaml, for example `profiles: [all]`. What you left out stays left out;
+the conversations are read again, and passages get new numbers. If hep can't tell any more which profile you chose, it reads
+nothing until you name one there.
 
 With `enabled: false`, what was read stays on disk. `hep history off` deletes it.
 
@@ -111,10 +119,10 @@ question.
 | Your last logout | Where systemd ends what a person leaves (`loginctl show-user -p Linger` says `Linger=no`, or `KillUserProcesses=yes`). The next search starts it again |
 | A newer `hep` | Replaces it at its next search. An older `hep` leaves the newer process alone and does the work itself, with a note |
 
-When it can't start or doesn't answer, the command does the work itself and says so once. It then downloads nothing.
+When it can't start or doesn't answer, or runs in another container that shares your home directory, the command does the work itself and says so once. It then downloads nothing.
 macOS is untested: hep's checks run on Linux.
 
-Idle, it waits for a call and does nothing else. 30 seconds after its last work it starts itself anew in the same
+Idle, it waits for a call; once an hour it looks whether its files are still its own, and ends if not. 30 seconds after its last work it starts itself anew in the same
 process, which gives back the model and all text it had in memory: about 14 MB stay, against 260 MB while it searches. `hep history status` shows its PID, since when it
 runs, its memory and what it does; `--json` has the same under `background`.
 
@@ -199,7 +207,8 @@ A session is found only from a profile that sees it.
 
 To leave out a project before its first conversation, `forget --project` its directory, or name it under
 `exclude_projects` in [history.yaml](#what-to-read-historyyaml): `forget` says that nothing
-was stored and that nothing there will be read. A link inside a project you left out that leads out of it is
+was stored and that nothing there will be read. Before the first search too: then hep notes only that, and reads
+nothing yet. A link inside a project you left out that leads out of it is
 another project: leave it out by itself. When a link is broken or goes in a circle, or a directory needs a
 permission, hep says that it can't tell where it leads, and records nothing; while anything is left out, a
 search doesn't read a session whose directory it can't follow or whose file it can't open, and says so; what it read of one before stays.
@@ -226,7 +235,8 @@ takes no `--yes`: an agent's own shell can't. That also holds for a command with
 yours is not the usual one and the command doesn't have it. (A program that drives your terminal still could answer for you, as with
 [`hep brain dream-run`](brain.md#runs-on-your-own-connection).) What you left out with `forget` is kept for that in
 `history-off.json` beside the history's directory, and stays left out. `history-settings.json` there keeps which
-`history.yaml` the history goes by, and the projects in it that hep has found.
+`history.yaml` the history goes by, the profile you chose with `hep history setup`, and the projects that hep has
+found. `history.lock` is empty.
 
 `hep history status` says whether it is on, what it holds and where, and what is left out.
 

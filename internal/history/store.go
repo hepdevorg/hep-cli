@@ -28,8 +28,10 @@ const KeySize = 32
 
 const (
 	databaseName = "history.db"
+	// newDatabaseName is one that Create has not finished.
+	newDatabaseName = "new.db"
 	// busyWait is how long a command waits for another hep's write.
-	busyWait = 10 * time.Second
+	busyWait = 5 * time.Second
 	// schemaVersion is the layout below, in the database's user_version.
 	schemaVersion = 2
 )
@@ -107,7 +109,11 @@ func Create(ctx context.Context, dir string, key []byte, left *Excluded) (*Store
 		return nil, err
 	}
 
-	path := filepath.Join(dir, databaseName)
+	// It gets its name once it is whole: others open what has that name.
+	path := filepath.Join(dir, newDatabaseName)
+	if err := removeDatabase(path); err != nil {
+		return nil, err
+	}
 
 	//nolint:gosec // G304: hep's own file in its private directory.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -119,7 +125,7 @@ func Create(ctx context.Context, dir string, key []byte, left *Excluded) (*Store
 		return nil, err
 	}
 
-	s, err := connect(ctx, dir, key)
+	s, err := connect(ctx, dir, newDatabaseName, key)
 	if err != nil {
 		return nil, errors.Join(err, os.Remove(path))
 	}
@@ -135,11 +141,15 @@ func Create(ctx context.Context, dir string, key []byte, left *Excluded) (*Store
 
 		return s.exclude(left)
 	})
-	if err != nil {
-		return nil, errors.Join(err, s.Close(), os.Remove(path))
+	if err = errors.Join(err, s.Close()); err != nil {
+		return nil, errors.Join(err, removeDatabase(path))
 	}
 
-	return s, nil
+	if err = os.Rename(path, filepath.Join(dir, databaseName)); err != nil {
+		return nil, err
+	}
+
+	return Open(ctx, dir, key)
 }
 
 // Open opens the database in dir.
@@ -152,7 +162,7 @@ func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 		return nil, err
 	}
 
-	s, err := connect(ctx, dir, key)
+	s, err := connect(ctx, dir, databaseName, key)
 	if err != nil {
 		return nil, err
 	}
@@ -174,9 +184,32 @@ func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 	return s, nil
 }
 
+// Chosen is the one omp profile that a history of version 1 was set up to read,
+// and the directory of its sessions; "" for a later one. It changes nothing.
+func Chosen(ctx context.Context, dir string, key []byte) (profile, sessions string, err error) {
+	if err = private(dir); err != nil {
+		return "", "", err
+	}
+
+	s, err := connect(ctx, dir, databaseName, key)
+	if err != nil {
+		return "", "", err
+	}
+
+	defer func() { err = errors.Join(err, s.Close()) }()
+
+	if profile, err = s.Setting("profile"); err != nil {
+		return "", "", unreadable(err)
+	}
+
+	sessions, err = s.Setting("sessions")
+
+	return profile, sessions, err
+}
+
 // rebuild empties a history of version 1, which knew one profile only: what is
 // left out stays left out, passages get new numbers, and everything else is read
-// again.
+// again. Which profile that was stays for Chosen.
 func (s *Store) rebuild() error {
 	return s.write(func() error {
 		// Another hep can have done it meanwhile.
@@ -207,8 +240,7 @@ func (s *Store) rebuild() error {
 		if err = s.db.Exec(
 			"DROP TABLE word; DROP TABLE pending; DROP TABLE vector; DROP TABLE passage; DROP TABLE turn; " +
 				"DROP TABLE place; DROP TABLE session; DROP TABLE excluded; " + schema +
-				fmt.Sprintf("PRAGMA user_version=%d; ", schemaVersion) +
-				"DELETE FROM setting WHERE name IN ('profile','sessions')",
+				fmt.Sprintf("PRAGMA user_version=%d; ", schemaVersion),
 		); err != nil {
 			return unreadable(err)
 		}
@@ -254,11 +286,11 @@ func private(dir string) error {
 	return nil
 }
 
-func connect(ctx context.Context, dir string, key []byte) (*Store, error) {
+func connect(ctx context.Context, dir, file string, key []byte) (*Store, error) {
 	// The key is a parameter of the name SQLite opens and never leaves this
 	// process: no statement and no error holds it.
 	// mode=rw: one that was deleted meanwhile is not made again.
-	name := url.URL{Scheme: "file", Path: filepath.Join(dir, databaseName), RawQuery: "mode=rw"}
+	name := url.URL{Scheme: "file", Path: filepath.Join(dir, file), RawQuery: "mode=rw"}
 	if key != nil {
 		name.RawQuery += "&vfs=adiantum&hexkey=" + hex.EncodeToString(key)
 	}
@@ -303,9 +335,13 @@ func unreadable(err error) error {
 
 // Remove deletes the database and the model in dir.
 func Remove(dir string) error {
-	err := os.RemoveAll(filepath.Join(dir, modelDirectory))
+	return errors.Join(os.RemoveAll(filepath.Join(dir, modelDirectory)),
+		removeDatabase(filepath.Join(dir, databaseName)), removeDatabase(filepath.Join(dir, newDatabaseName)))
+}
+
+func removeDatabase(path string) (err error) {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if e := os.Remove(filepath.Join(dir, databaseName+suffix)); e != nil && !errors.Is(e, fs.ErrNotExist) {
+		if e := os.Remove(path + suffix); e != nil && !errors.Is(e, fs.ErrNotExist) {
 			err = errors.Join(err, e)
 		}
 	}

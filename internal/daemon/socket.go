@@ -74,6 +74,9 @@ func (l *Lock) Listen(ctx context.Context) (*net.UnixListener, error) {
 		return nil, errors.Join(errors.New("not a unix socket"), listener.Close())
 	}
 
+	// Release does, unless the path is a successor's by then.
+	unixListener.SetUnlinkOnClose(false)
+
 	if err = os.Chmod(path, 0o600); err != nil {
 		return nil, errors.Join(err, listener.Close())
 	}

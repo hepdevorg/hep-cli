@@ -102,18 +102,28 @@ func (p Place) Take() (*Lock, error) {
 		}
 
 		// The last holder removes the file it holds: this one can be gone.
-		held, err := file.Stat()
-		if err == nil {
-			var named fs.FileInfo
-			if named, err = os.Lstat(p.PIDFile()); err == nil && os.SameFile(held, named) {
-				return &Lock{place: p, file: file}, errors.Join(file.Truncate(0), file.Chmod(0o600))
-			}
+		held := &Lock{place: p, file: file}
+		if held.Mine() {
+			return held, errors.Join(file.Truncate(0), file.Chmod(0o600))
 		}
 
-		if err = errors.Join(ignoreMissing(err), file.Close()); err != nil {
+		if err = file.Close(); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// Mine reports whether the PID file is still the one this lock is on. Someone can
+// delete it, and then another process takes a new one.
+func (l *Lock) Mine() bool {
+	held, err := l.file.Stat()
+	if err != nil {
+		return false
+	}
+
+	named, err := os.Lstat(l.place.PIDFile())
+
+	return err == nil && os.SameFile(held, named)
 }
 
 func ignoreMissing(err error) error {
@@ -138,8 +148,13 @@ func (l *Lock) Announce(socket string, since time.Time) error {
 	return err
 }
 
-// Release removes the socket and the PID file and ends the lock.
+// Release removes the socket and the PID file and ends the lock. Those of a
+// successor stay.
 func (l *Lock) Release() error {
+	if !l.Mine() {
+		return l.file.Close()
+	}
+
 	if l.socket != "" {
 		if err := l.place.unlink(l.socket); err != nil {
 			return errors.Join(err, l.file.Close())
@@ -149,10 +164,17 @@ func (l *Lock) Release() error {
 	return errors.Join(ignoreMissing(os.Remove(l.place.PIDFile())), l.file.Close())
 }
 
+// ErrElsewhere is a holder in another container that shares the directory: it can
+// be neither named nor signalled from here.
+var ErrElsewhere = exit.New(exit.Blocked, "the background process runs in another container, which shares this "+
+	"directory; end it there with `hep history shutdown`")
+
+// Elsewhere reports whether the process runs in another container.
+func (r *Running) Elsewhere() bool { return r.PID == 0 }
+
 // Running is the process that holds a Place's lock.
 type Running struct {
-	// PID is 0 when the kernel does not name the holder: it is in another
-	// container.
+	// PID is 0 when the kernel does not name the holder (Elsewhere).
 	PID int
 	// Socket is where it listens; "" when the holder is no daemon, or has not
 	// said so yet.
@@ -214,10 +236,7 @@ func holder(file *os.File) (pid int, held bool, err error) {
 // where the system can pin one (Linux).
 func (r *Running) signal(what os.Signal) error {
 	if r.PID <= 1 {
-		return exit.New(
-			exit.Blocked,
-			"the background process runs in another container, so hep can't stop it from here",
-		)
+		return ErrElsewhere
 	}
 
 	process, err := os.FindProcess(r.PID)

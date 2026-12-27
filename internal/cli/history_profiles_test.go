@@ -1,10 +1,11 @@
 package cli_test
 
 import (
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -336,75 +337,188 @@ func TestHistoryConfiguration(t *testing.T) {
 	})
 }
 
-// Regression: a history that hep's first version set up loses what was left out,
-// or a number someone noted down names another passage.
+// Regression: someone who chose one profile with `hep history setup`, which
+// promised to read no other, has all of them read after the update; or what they
+// left out is read, or a number they noted down names another passage.
 func TestHistoryOfTheFirstVersion(t *testing.T) {
-	c := newChat(t)
-	c.plain = true
-	c.transcript("s1", header("s1", "/src/client"), person("a1", "client kumquat"))
-	c.transcript("s2", header("s2", "/src/shop"), person("a2", "shop kumquat"))
-	c.transcript("s3", header("s3", "/src/shop"), person("a3", "private kumquat"))
-	c.said("hep", "s4", "a4", "hep kumquat")
-	c.install()
+	old := func(t *testing.T) *chat {
+		t.Helper()
 
-	for _, sql := range firstVersion {
-		c.sql(sql)
+		c := newChat(t)
+		c.plain = true
+		c.profile = "hep"
+		c.said("hep", "s2", "a2", "hep kumquat")
+		c.write(filepath.Join(c.home, ".omp/profiles/hep/agent/sessions/-src-client/s1.jsonl"),
+			header("s1", "/src/client")+"\n"+person("a1", "client kumquat")+"\n")
+		c.said("hep", "s3", "a3", "private kumquat")
+		c.said("default", "s4", "a4", "default kumquat")
+		c.install()
+		c.firstVersion()
+
+		return c
 	}
 
-	if err := os.Chmod(filepath.Join(c.dir(), "history.db"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("the choice and the exclusions stay", func(t *testing.T) {
+		c := old(t)
 
-	found := c.search("kumquat")
-	if !slices.Equal(found.entries(), []string{"a2"}) || found.Hits[0].Number <= 41 {
-		t.Fatalf("a search lists %+v; want what was left out left out, and new numbers", found.Hits)
-	}
+		stdout, stderr, code := c.run("", "search", "kumquat")
+		if code != 0 || !strings.Contains(stdout, "hep kumquat") || strings.Count(stdout, "kumquat") != 1 {
+			t.Fatalf("a search = %q, %q, %d; want the chosen profile without what was left out", stdout, stderr, code)
+		}
 
-	if s := c.status(); !slices.Equal(s.Excluded.Projects, []string{"/src/client"}) ||
-		!slices.Equal(s.Excluded.Sessions, []string{"s3"}) {
-		t.Errorf("status lists %+v", s.Excluded)
-	}
+		if !strings.Contains(stderr, "omp/hep only, as you chose") || !strings.Contains(stderr, "under profiles") {
+			t.Errorf("it does not say what it reads and how to widen that: %q", stderr)
+		}
 
-	if strings.Contains(c.inside(), "old durian") {
-		t.Error("what the first version kept is still in the files")
-	}
+		if _, stderr, _ = c.run("", "search", "kumquat"); strings.Contains(stderr, "as you chose") {
+			t.Errorf("it says so again: %q", stderr)
+		}
 
-	if _, _, code := c.run("", "show", strconv.Itoa(41)); code != 3 {
-		t.Errorf("an old number ended in %d", code)
-	}
+		inside := c.inside()
+		for _, word := range []string{"an old durian", "default kumquat", "client kumquat", "private kumquat"} {
+			if strings.Contains(inside, word) {
+				t.Errorf("%q is in the files", word)
+			}
+		}
+
+		if number := c.search("kumquat").Hits[0].Number; number <= 2 {
+			t.Errorf("a passage has the old number %d", number)
+		}
+
+		if s := c.status(); !slices.Equal(s.Excluded.Projects, []string{"/src/client"}) ||
+			!slices.Equal(s.Excluded.Sessions, []string{"s3"}) {
+			t.Errorf("status lists %+v", s.Excluded)
+		}
+
+		if stdout, _, _ = c.run("", "status"); !strings.Contains(stdout, "only omp/hep, as chosen") {
+			t.Errorf("status does not say the limit: %q", stdout)
+		}
+
+		// The person widens it.
+		c.profile = "default"
+		if _, _, code = c.run("", "search", "kumquat"); code != 6 {
+			t.Errorf("another profile's search ended in %d; want it refused", code)
+		}
+
+		c.configure("profiles: [all]\n")
+
+		if found := c.search("kumquat"); !slices.Equal(found.entries(), []string{"a4"}) {
+			t.Errorf("widened, the default profile lists %v", found.entries())
+		}
+	})
+
+	t.Run("off and on keep the choice", func(t *testing.T) {
+		c := old(t)
+
+		if _, stderr, code := c.run("", "off", "--yes"); code != 0 {
+			t.Fatalf("off = %q, %d", stderr, code)
+		}
+
+		if _, stderr, code := c.run("y\n", "on"); code != 0 {
+			t.Fatalf("on = %q, %d", stderr, code)
+		}
+
+		if found := c.search(
+			"kumquat",
+		); !slices.Equal(found.entries(), []string{"a2"}) ||
+			strings.Contains(c.inside(), "default kumquat") {
+			t.Errorf("after off and on a search lists %v", found.entries())
+		}
+	})
+
+	t.Run("a choice that is lost reads nothing", func(t *testing.T) {
+		c := old(t)
+		c.sql("UPDATE setting SET value='/elsewhere/sessions' WHERE name='sessions'")
+
+		for range 2 {
+			if stdout, stderr, code := c.run(
+				"",
+				"search",
+				"kumquat",
+			); code != 6 || stdout != "" ||
+				!strings.Contains(stderr, "which omp profile you chose") {
+				t.Fatalf("a search = %q, %q, %d; want nothing read, and why", stdout, stderr, code)
+			}
+		}
+
+		c.run("", "off", "--yes")
+		c.run("y\n", "on")
+
+		if _, stderr, code := c.run(
+			"",
+			"search",
+			"kumquat",
+		); code != 6 ||
+			!strings.Contains(stderr, "which omp profile you chose") {
+			t.Errorf("after off and on a search = %q, %d", stderr, code)
+		}
+
+		c.configure("profiles: [omp/hep]\n")
+
+		if found := c.search("kumquat"); !slices.Equal(found.entries(), []string{"a2"}) {
+			t.Errorf("with a profile named a search lists %v", found.entries())
+		}
+	})
 }
 
-// firstVersion makes a database as hep v0.1.37 did.
-var firstVersion = []string{
-	"PRAGMA journal_mode=WAL",
-	"CREATE TABLE setting(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
-	"CREATE TABLE excluded(kind TEXT, value TEXT, PRIMARY KEY(kind, value)) WITHOUT ROWID",
-	`CREATE TABLE session(
-	id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, path TEXT NOT NULL,
-	size INTEGER NOT NULL, modified INTEGER NOT NULL, read INTEGER NOT NULL, tail BLOB NOT NULL)`,
-	"CREATE TABLE place(session INTEGER, directory TEXT, PRIMARY KEY(session, directory)) WITHOUT ROWID",
-	`CREATE TABLE turn(
-	id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES session, entry TEXT NOT NULL, part INTEGER NOT NULL,
-	position INTEGER NOT NULL, time INTEGER NOT NULL, kind TEXT NOT NULL, UNIQUE(session, entry, part))`,
-	"CREATE INDEX turn_position ON turn(session, position)",
-	"CREATE INDEX turn_entry ON turn(entry)",
-	`CREATE TABLE passage(
-	id INTEGER PRIMARY KEY AUTOINCREMENT, turn INTEGER NOT NULL REFERENCES turn, start INTEGER NOT NULL,
-	question TEXT NOT NULL, text TEXT NOT NULL)`,
-	"CREATE INDEX passage_turn ON passage(turn)",
-	"CREATE TABLE vector(passage INTEGER PRIMARY KEY, value BLOB NOT NULL)",
-	"CREATE TABLE pending(passage INTEGER PRIMARY KEY)",
-	`CREATE VIRTUAL TABLE word USING fts5(
-	question, text, content='passage', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2')`,
-	"INSERT INTO word(word, rank) VALUES('secure-delete', 1)",
-	"INSERT INTO setting VALUES('profile','default'),('sessions','/x'),('unfinished','1')",
-	"INSERT INTO excluded VALUES('project','/src/client'),('session','s3')",
-	"INSERT INTO session VALUES(1,'s2','/src/shop','/x/s2.jsonl',1,1,1,x'')",
-	"INSERT INTO turn VALUES(1,1,'a2',0,1,1,'message')",
-	"INSERT INTO passage VALUES(41,1,0,'','an old durian')",
-	"INSERT INTO word(rowid,question,text) VALUES(41,'','an old durian')",
-	"INSERT INTO pending VALUES(41)",
-	"PRAGMA user_version=1",
+// firstVersion puts the database there that hep v0.1.39 made of a profile hep, with
+// /src/client and the session s3 left out. testdata has it as that version wrote it.
+func (c *chat) firstVersion() {
+	c.t.Helper()
+
+	file, err := os.Open(filepath.Join("testdata", "history-v0.1.39.db.gz"))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	defer file.Close() //nolint:errcheck // Only read.
+
+	packed, err := gzip.NewReader(file)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	body, err := io.ReadAll(packed)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+
+	c.write(filepath.Join(c.dir(), "history.db"), string(body))
+	c.sql(
+		"UPDATE setting SET value='" + filepath.Join(
+			c.home,
+			".omp/profiles/hep/agent/sessions",
+		) + "' WHERE name='sessions'",
+	)
+}
+
+// Regression: a profile that is not to be read is, or a misspelled one is taken for
+// none.
+func TestHistoryReadsTheProfilesNamed(t *testing.T) {
+	c := newChat(t)
+	c.plain = true
+	c.said("default", "s1", "a1", "default kumquat")
+	c.said("hep", "s2", "a2", "hep kumquat")
+	c.setup()
+
+	for _, text := range []string{"profiles: []\n", "profiles: [omp/hpe]\n", "profiles: [hep]\n", "profiles: [all, omp/hep]\n", "profiles: all\n"} {
+		c.configure(text)
+
+		if stdout, stderr, code := c.run("", "search", "kumquat"); code != 6 || stdout != "" {
+			t.Errorf("%q: a search = %q, %q, %d; want nothing read", text, stdout, stderr, code)
+		}
+	}
+
+	c.configure("profiles: [omp/hep]\n")
+
+	if _, _, code := c.run("", "search", "kumquat"); code != 6 || strings.Contains(c.inside(), "default kumquat") {
+		t.Errorf("a profile no longer read: a search ended in %d, or its text is still there", code)
+	}
+
+	c.profile = "hep"
+	if found := c.search("kumquat"); !slices.Equal(found.entries(), []string{"a2"}) {
+		t.Errorf("the profile that is read lists %v", found.entries())
+	}
 }
 
 // Regression: a project that was left out and then deleted, with its
@@ -561,4 +675,48 @@ func TestHistoryExclusionsOfOtherProfiles(t *testing.T) {
 			code,
 		)
 	}
+}
+
+// Regression: leaving something out before the first search starts the history, or
+// leaves files although the person said no; or the first search does not know it.
+func TestHistoryLeavesOutBeforeTheFirstSearch(t *testing.T) {
+	bothWays(t, func(t *testing.T, a asker) {
+		a.said("default", "s1", "a1", "private kumquat")
+		a.transcript("s2", header("s2", "/src/client"), person("a2", "client kumquat"))
+		a.said("default", "s3", "a3", "shop kumquat")
+
+		for _, args := range [][]string{{"forget", "--project", "/src/client"}, {"forget", "--session", "s1"}} {
+			if _, stderr, code := a.run("n\n", args...); code != 0 || !strings.Contains(stderr, "nothing was changed") {
+				t.Errorf("%v answered no = %q, %d", args, stderr, code)
+			}
+
+			if _, _, code := a.hep(args...); code != 6 {
+				t.Errorf("%v without a yes ended in %d", args, code)
+			}
+
+			// The second time, what the first yes left is there.
+			if left, err := os.ReadDir(filepath.Dir(a.dir())); args[1] == "--project" && err == nil && len(left) != 0 {
+				t.Fatalf("%v left %v, although nobody said yes", args, left)
+			}
+
+			if stdout, stderr, code := a.hep(
+				append(args, "--yes")...); code != 0 ||
+				!strings.Contains(stdout, "never read") {
+				t.Errorf("%v = %q, %q, %d", args, stdout, stderr, code)
+			}
+
+			if _, err := os.Stat(a.dir()); !os.IsNotExist(err) || len(a.ring.secrets) != 0 {
+				t.Fatalf("%v began the history: %v", args, err)
+			}
+		}
+
+		if s := a.status(); s.Started || !slices.Equal(s.Excluded.Projects, []string{"/src/client"}) ||
+			!slices.Equal(s.Excluded.Sessions, []string{"s1"}) {
+			t.Errorf("status = %+v", s)
+		}
+
+		if got := a.lists("kumquat"); len(got) != 1 {
+			t.Errorf("the first search lists %v", got)
+		}
+	})
 }
