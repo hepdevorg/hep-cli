@@ -69,7 +69,7 @@ func TestApprovalsCaptureOptionsAndPropose(t *testing.T) {
 		t.Fatalf("submitted options out of order or lost metadata: %+v", m.Options)
 	}
 
-	if len(m.Captures) != 12 || len(m.Mockups) != 3 || f.blobs.Load() != 15 || f.proofs.Load() != 6 {
+	if len(m.Captures) != 12 || len(m.Mockups) != 3 || f.blobs.Load() != 17 || f.proofs.Load() != 6 {
 		t.Fatalf(
 			"submitted %d captures, %d mockups, %d blobs, %d build proofs",
 			len(m.Captures),
@@ -97,8 +97,9 @@ func TestApprovalsCaptureOptionsAndPropose(t *testing.T) {
 			name = "original"
 		}
 
-		if (name == "original") != (mockup.Side == "before") || len(mockup.Files) != 1 ||
-			mockup.Files[0].Artifact != manifest.ArtifactPrefix+sum([]byte("<p>"+name+"</p>")) {
+		if (name == "original") != (mockup.Side == "before") || len(mockup.Files) != 2 ||
+			mockup.Files[0].Artifact != manifest.ArtifactPrefix+
+				sum([]byte(`<script src="hep-point.js"></script><p>`+name+"</p>")) {
 			t.Fatalf("mockup bound to wrong option: %+v", mockup)
 		}
 	}

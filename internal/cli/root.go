@@ -69,6 +69,8 @@ type Env struct {
 	Brain *BrainHooks
 	// Overview overrides `hep overview`'s limits in tests; nil in hep.
 	Overview *OverviewHooks
+	// History overrides `hep history`'s dependencies in tests; nil in hep.
+	History *HistoryHooks
 	// Version overrides `hep version --check`'s dependencies in tests; nil in hep.
 	Version *VersionHooks
 	// lines reads Stdin by line for every prompt of one run, so no prompt's
@@ -225,35 +227,12 @@ func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(helpCommand())
 
-	root.AddCommand(
-		versionCommand(env),
-		loginCommand(env),
-		logoutCommand(env),
-		keyCommand(env),
-		installCommand(env),
-		uninstallCommand(env),
-		statusCommand(env),
-		gatewayCommand(env),
-		mcpCommand(env),
-		approvalsCommand(env),
-		registryCommand(env),
-		skillsCommand(env),
-		subagentCommand(env),
-		todoCommand(env),
-		flowsCommand(env),
-		publishCommand(
-			env,
-		),
-		chatCommand(env),
-		alphaCommand(env),
-		brainCommand(env),
-		workspacesCommand(env),
-		byokCommand(env),
-		claudeCommand(env),
-		doctorCommand(env),
-		overviewCommand(env),
-		usageCommand(env),
-	)
+	root.AddCommand(versionCommand(env), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
+		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
+		registryCommand(env), skillsCommand(env), subagentCommand(env), todoCommand(env), flowsCommand(env),
+		publishCommand(env), chatCommand(env), alphaCommand(env), brainCommand(env), workspacesCommand(env),
+		byokCommand(env), claudeCommand(env), doctorCommand(env), overviewCommand(env), usageCommand(env),
+		historyCommand(env))
 	requireArgs(root)
 	oneEnvironment(root)
 
