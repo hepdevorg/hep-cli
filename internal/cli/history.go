@@ -962,14 +962,7 @@ func (c historyCommands) forgetNow(
 
 	err := c.quietly(cmd.Context(), func(*daemon.Lock) (err error) {
 		// Beside the history first: what is there is never forgotten by mistake.
-		kept, err := c.kept()
-		if err != nil {
-			return err
-		}
-
-		kept.add(left.Projects, left.Sessions)
-
-		if err = c.keep(kept); err != nil {
+		if err = c.alsoLeftOut(left.Projects, left.Sessions); err != nil {
 			return err
 		}
 

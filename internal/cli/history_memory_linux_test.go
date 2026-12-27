@@ -1,8 +1,10 @@
 package cli_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/bytedance/sonic"
 	"github.com/ncruces/go-sqlite3"
@@ -26,6 +28,9 @@ var historyLocks = map[string]unix.Flock_t{
 	"the end":    {Type: unix.F_WRLCK, Start: 0x40000000, Len: 512},
 }
 
+// held keeps the file open, and with it the lock.
+var held *os.File
+
 // hangHolding takes the lock that hep-test.json names and stops this process.
 func hangHolding(home string) {
 	var program historyProgram
@@ -46,7 +51,7 @@ func hangHolding(home string) {
 		// The -shm is there while someone has the database open.
 		db, e := sqlite3.Open("file:" + path)
 		if e == nil {
-			e = db.Exec("SELECT count(*) FROM setting")
+			e = errors.Join(db.BusyTimeout(10*time.Second), db.Exec("SELECT count(*) FROM setting"))
 		}
 
 		if err == nil {
@@ -57,7 +62,11 @@ func hangHolding(home string) {
 	}
 
 	if err == nil && lock.Len > 0 {
-		err = locking(path, lock, func(*os.File) error { return nil })
+		err = locking(path, lock, func(file *os.File) error {
+			held = file
+
+			return nil
+		})
 	}
 
 	if err != nil {

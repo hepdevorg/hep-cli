@@ -1,7 +1,10 @@
 package daemon_test
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -75,4 +78,67 @@ func TestLockIsMine(t *testing.T) {
 	if lock.Mine() {
 		t.Error("with another one's file it still is")
 	}
+}
+
+// Regression: a caller that gives up, by Ctrl-C or because its time is over, kills a
+// process that is just slow.
+func TestStopThatIsGivenUpKillsNobody(t *testing.T) {
+	place := daemon.Place{Dir: filepath.Join(t.TempDir(), "state"), Name: "test"}
+
+	holder := exec.CommandContext(t.Context(), os.Args[0]) //nolint:gosec // G204: this test binary.
+	holder.Env = append(holder.Environ(), holding+"="+place.Dir)
+
+	ready, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	defer holder.Wait()         //nolint:errcheck // It is killed below.
+	defer holder.Process.Kill() //nolint:errcheck // As above.
+
+	if _, err = ready.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	_, err = place.Stop(ctx, func(context.Context, *daemon.Running) error {
+		cancel()
+
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("it ended with %v", err)
+	}
+
+	if now, err := place.Find(); err != nil || now == nil || now.PID != holder.Process.Pid {
+		t.Errorf("the process that holds the lock is %+v, %v", now, err)
+	}
+}
+
+// holding has this test binary hold the lock of a place until it is killed.
+const holding = "HEP_TEST_HOLDING"
+
+func TestMain(m *testing.M) {
+	dir := os.Getenv(holding) //nolint:forbidigo // the test's own switch.
+	if dir == "" {
+		os.Exit(m.Run())
+	}
+
+	lock, err := daemon.Place{Dir: dir, Name: "test"}.Take()
+	if err == nil {
+		err = lock.Announce(filepath.Join(dir, "test.sock"), time.Now())
+	}
+
+	if err != nil {
+		os.Exit(1)
+	}
+
+	os.Stdout.WriteString("+") //nolint:errcheck,forbidigo,gosec // The parent waits for it.
+
+	select {}
 }

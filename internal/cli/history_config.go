@@ -165,6 +165,7 @@ func readHistoryFile(path string, into any) error {
 	return nil
 }
 
+// keep writes kept for a caller that has the lock (locked).
 func (c historyCommands) keep(kept *historyKept) error {
 	dir, err := c.dir()
 	if err != nil {
@@ -172,6 +173,60 @@ func (c historyCommands) keep(kept *historyKept) error {
 	}
 
 	return writeHistoryFile(dir+historyKeptFile, kept)
+}
+
+// locked runs do while no other command begins a history or changes one of hep's
+// files beside it.
+func (c historyCommands) locked(do func() error) error {
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", history.Patience)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	return do()
+}
+
+// alsoLeftOut adds to what is kept beside the history.
+func (c historyCommands) alsoLeftOut(projects, sessions []string) error {
+	kept, err := c.kept()
+	if err != nil {
+		return err
+	}
+
+	known := len(kept.Projects) + len(kept.Sessions)
+
+	kept.add(projects, sessions)
+
+	if known == len(kept.Projects)+len(kept.Sessions) {
+		return nil
+	}
+
+	return c.locked(func() error {
+		if kept, err = c.kept(); err != nil {
+			return err
+		}
+
+		kept.add(projects, sessions)
+
+		return c.keep(kept)
+	})
+}
+
+// mirror keeps the other names beside the history that a reading found for what is
+// left out.
+func (c historyCommands) mirror(run *historyRun) error {
+	left, err := run.Recorded()
+	if err != nil {
+		return err
+	}
+
+	return c.alsoLeftOut(left.Projects, left.Sessions)
 }
 
 func writeHistoryFile(path string, what any) error {
@@ -443,7 +498,7 @@ func (c historyCommands) rescue(
 		return errors.Join(
 			exit.With(exit.Blocked, fmt.Errorf("hep history is off, but not deleted: only the history knows "+
 				"what you left out, and it can't be read now: %w; run `hep history off` again once it can", heldHistory(err))),
-			c.keep(kept),
+			c.locked(func() error { return c.keep(kept) }),
 		)
 	default:
 		kept.Lost = true

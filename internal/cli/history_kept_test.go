@@ -20,7 +20,11 @@ func leftOut(t *testing.T) *chat {
 	c.said("default", "s-shop", "a1", "shop kumquat")
 	c.said("default", "s-left", "a2", "left kumquat")
 	c.transcript("s-client", header("s-client", "/src/client"), person("a3", "client kumquat"))
-	c.setup("--exclude-session", "s-left", "--exclude-project", "/src/client")
+	c.setup("--exclude-project", "/src/client") // before the first search, and after it
+
+	if _, stderr, code := c.run("", "forget", "--session", "s-left", "--yes"); code != 0 {
+		t.Fatalf("forget = %q, %d", stderr, code)
+	}
 
 	return c
 }
@@ -70,6 +74,16 @@ func TestHistoryPathVariablesLoseNothing(t *testing.T) {
 				}
 
 				c.env = nil
+
+				// The process's files are found all the same, and nothing else is touched.
+				deletes := name == "XDG_STATE_HOME" || name == "XDG_RUNTIME_DIR"
+				if _, err := os.Stat(
+					filepath.Join(c.dir(), "history.db"),
+				); command[0] == "off" &&
+					deletes != os.IsNotExist(err) {
+					t.Errorf("after off with another %s: %v", name, err)
+				}
+
 				c.safe(strings.Join(command, " "))
 			})
 		}

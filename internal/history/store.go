@@ -224,18 +224,31 @@ func Look(ctx context.Context, dir string, key []byte, patience time.Duration) (
 		return nil, err
 	}
 
-	return before, s.run(
-		"SELECT kind, value FROM excluded WHERE kind IN ('project','session')",
-		func(row *sqlite3.Stmt) error {
-			if row.ColumnText(0) == "project" {
-				before.Projects = append(before.Projects, row.ColumnText(1))
-			} else {
-				before.LeftSessions = append(before.LeftSessions, row.ColumnText(1))
-			}
+	version, err := s.number("PRAGMA user_version")
+	if err != nil {
+		return nil, err
+	}
 
-			return nil
-		},
-	)
+	if version > 1 {
+		left, err := s.Recorded()
+		if err != nil {
+			return nil, err
+		}
+
+		before.Projects, before.LeftSessions = left.Projects, left.Sessions
+
+		return before, nil
+	}
+
+	return before, s.run("SELECT kind, value FROM excluded", func(row *sqlite3.Stmt) error {
+		if row.ColumnText(0) == "project" {
+			before.Projects = append(before.Projects, row.ColumnText(1))
+		} else {
+			before.LeftSessions = append(before.LeftSessions, row.ColumnText(1))
+		}
+
+		return nil
+	})
 }
 
 // rebuild empties a history of version 1, which knew one profile only: what is

@@ -254,7 +254,11 @@ func (c historyCommands) answer(
 
 	switch {
 	case ask.Question != "":
-		return run.search(ctx, ask.Question, resident)
+		if answer, err = run.search(ctx, ask.Question, resident); err == nil && resident == nil {
+			err = c.mirror(run)
+		}
+
+		return answer, err
 	case ask.Quote != "":
 		quoted, err := run.Quote(ask.Number, ask.Quote)
 		if err != nil {

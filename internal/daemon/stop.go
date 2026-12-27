@@ -38,6 +38,11 @@ func (p Place) Stop(ctx context.Context, ask func(context.Context, *Running) err
 		{func() error { return ran.signal(syscall.SIGTERM) }, 5 * time.Second},
 		{func() error { return ran.signal(syscall.SIGKILL) }, 2 * time.Second},
 	} {
+		// Whoever gives up kills nothing any more.
+		if ctx.Err() != nil {
+			return ran, ctx.Err()
+		}
+
 		if err = step.do(); err != nil {
 			continue
 		}
@@ -56,6 +61,10 @@ func (p Place) Stop(ctx context.Context, ask func(context.Context, *Running) err
 
 			return ran, nil
 		}
+	}
+
+	if ctx.Err() != nil {
+		return ran, ctx.Err()
 	}
 
 	return ran, exit.With(exit.Blocked, errors.Join(errors.New("the background process could not be stopped"), err))

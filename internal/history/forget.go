@@ -103,6 +103,17 @@ func (s *Store) Purge() error {
 	return s.run("DELETE FROM setting WHERE name=?", nil, purging)
 }
 
+// Recorded is Excluded without the configuration: what was left out for good, by
+// every name that sessions were seen to use.
+func (s *Store) Recorded() (*Excluded, error) {
+	left := s.Left
+	s.Left = nil
+
+	defer func() { s.Left = left }()
+
+	return s.Excluded()
+}
+
 // Excluded lists what the person left out, here and in their configuration.
 func (s *Store) Excluded() (*Excluded, error) {
 	e := &Excluded{Projects: []string{}, Sessions: []string{}, Disk: s.Disk}

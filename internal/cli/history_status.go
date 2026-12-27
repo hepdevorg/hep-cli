@@ -415,7 +415,8 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 
 		// Off first: whatever fails after this, nothing is read any more.
 		kept.Off = true
-		if err := c.keep(kept); err != nil {
+
+		if err := c.locked(func() error { return c.keep(kept) }); err != nil {
 			return err
 		}
 
@@ -555,7 +556,7 @@ func (c historyCommands) allow(ctx context.Context, path string) error {
 
 	kept.Off, kept.Lost, kept.Begun = false, false, true
 
-	return c.keep(kept)
+	return c.locked(func() error { return c.keep(kept) })
 }
 
 func (c historyCommands) removeKey(dir string) error {

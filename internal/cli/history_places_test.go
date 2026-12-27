@@ -473,3 +473,43 @@ func foldingRoot(t *testing.T) string {
 
 	return root
 }
+
+// Regression: off and on forget how else a session wrote a project that is left out,
+// and a deleted directory can't tell any more that it is the same.
+func TestHistoryOffKeepsOtherSpellings(t *testing.T) {
+	for name, away := range map[string]bool{"with the key": false, "without the key": true} {
+		t.Run(name, func(t *testing.T) {
+			root := foldingRoot(t)
+			c := newChat(t)
+			c.disk = foldingDisk{root, true}
+			c.keyring = brokenRing{}
+			c.transcript("s1", header("s1", "/src/shop"), person("a1", "shop kumquat"))
+
+			if err := os.Mkdir(filepath.Join(root, "Client"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			c.setup("--exclude-project", filepath.Join(root, "Client"))
+			c.transcript("s2", header("s2", filepath.Join(root, "CLIENT")), person("a2", "client kumquat"))
+			c.search("kumquat")
+
+			keys := filepath.Join(c.home, ".config", "hep", "credentials")
+			if err := os.Remove(filepath.Join(root, "Client")); err != nil {
+				t.Fatal(err)
+			}
+
+			if away {
+				if err := os.Rename(keys, keys+".away"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			c.run("", "off", "--yes")
+			c.run("y\n", "on")
+
+			if found := c.search("kumquat"); !slices.Equal(found.entries(), []string{"a1"}) {
+				t.Errorf("after off and on a search lists %v", found.entries())
+			}
+		})
+	}
+}

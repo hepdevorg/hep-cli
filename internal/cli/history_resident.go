@@ -281,6 +281,10 @@ func (r *historyResident) cycle(ctx context.Context, policy *historyPolicy, n in
 		r.deleted()
 	}
 
+	if err = r.c.mirror(run); err != nil {
+		return err
+	}
+
 	if err = run.Purge(); err != nil && !errors.Is(err, history.ErrDeletionPending) {
 		return err
 	}
