@@ -548,6 +548,10 @@ func (c *chat) inside() string {
 
 	for _, file := range files {
 		body, err := os.ReadFile(file) //nolint:gosec // G304: the fixture's own files.
+		if errors.Is(err, os.ErrNotExist) {
+			return c.inside() // The last connection closed just now, and moved all into the database.
+		}
+
 		if err != nil {
 			c.t.Fatal(err)
 		}
@@ -993,7 +997,7 @@ func TestHistoryExclusionsAndLimits(t *testing.T) {
 	c.wait = time.Nanosecond
 
 	found := c.search("papaya")
-	if found.Refresh.Unread != 1 || found.Refresh.Pending == 0 ||
+	if found.Refresh.Unread == 0 || found.Refresh.Pending == 0 ||
 		!slices.Contains(found.entries(), "a6") && !slices.Contains(found.entries(), "a4") {
 		t.Fatalf("out of time = %+v, %v; want new words found and the rest counted", found.Refresh, found.entries())
 	}

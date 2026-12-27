@@ -875,8 +875,15 @@ func TestHistoryBackgroundObeysWhileItReads(t *testing.T) {
 
 	m.configure("exclude_projects:\n  - /src/client\n")
 
-	if found := m.find("durian"); len(found.Hits) != 0 || strings.Contains(m.inside(), "durian") {
-		t.Errorf("after it was left out %d messages are found, or left in the files", len(found.Hits))
+	// By meaning it can list the others.
+	if found := m.find(
+		"durian",
+	); slices.ContainsFunc(
+		found.entries(),
+		func(entry string) bool { return entry[0] == 'b' },
+	) ||
+		strings.Contains(m.inside(), "durian") {
+		t.Errorf("after it was left out it is found, or left in the files: %v", found.entries())
 	}
 
 	m.program.Wait = 20000

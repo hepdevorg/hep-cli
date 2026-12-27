@@ -658,7 +658,7 @@ func TestHistoryUnreadableTranscript(t *testing.T) {
 			t.Skip("root reads everything")
 		}
 
-		closed := []string{a.said("client", "s1", "a1", "client kumquat")}
+		first := a.said("client", "s1", "a1", "client kumquat")
 		a.said("hep", "s2", "a2", "hep kumquat")
 
 		a.profile = "client"
@@ -666,14 +666,16 @@ func TestHistoryUnreadableTranscript(t *testing.T) {
 			t.Fatalf("the client's profile lists %v", got)
 		}
 
-		closed = append(closed, a.said("client", "s3", "a3", "more kumquat"))
-		a.write(
-			closed[0],
-			header("s1", "/src/shop")+"\n"+person("a1", "client kumquat")+"\n"+person("a4", "and more")+"\n",
-		)
+		// The background process may read just now: what comes there is shut already.
+		aside := filepath.Join(a.home, "aside")
 
-		for _, path := range closed {
-			if err := os.Chmod(path, 0); err != nil {
+		for path, text := range map[string]string{
+			first: header("s1", "/src/shop") + "\n" + person("a1", "client kumquat") + "\n" + person("a4", "and more kumquat") + "\n",
+			filepath.Join(filepath.Dir(first), "s3.jsonl"): header("s3", "/src/shop") + "\n" + person("a3", "more kumquat") + "\n",
+		} {
+			a.write(aside, text)
+
+			if err := errors.Join(os.Chmod(aside, 0), os.Rename(aside, path)); err != nil {
 				t.Fatal(err)
 			}
 		}
