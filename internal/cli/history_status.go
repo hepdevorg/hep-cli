@@ -360,6 +360,10 @@ func (c historyCommands) off() *cobra.Command {
 }
 
 func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
+	if err := c.elsewhere(); err != nil {
+		return err
+	}
+
 	dir, err := c.dir()
 	if err != nil {
 		return err

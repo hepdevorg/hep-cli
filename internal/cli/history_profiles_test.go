@@ -793,3 +793,28 @@ func TestHistoryForgetsBesideAnUnreadableFile(t *testing.T) {
 		t.Errorf("a search = %+v, %v", found.Refresh, found.entries())
 	}
 }
+
+// Regression: off with other variables says that the history is deleted, and it is
+// still there.
+func TestHistoryOffWithOtherVariables(t *testing.T) {
+	c := newChat(t)
+	c.transcript("s1", header("s1", "/src/shop"), person("a1", "a kumquat"))
+	c.setup()
+
+	c.env = config.Source{"HOME": c.home, "OMPCODE": "1", "XDG_DATA_HOME": filepath.Join(c.home, "elsewhere")}
+
+	if stdout, stderr, code := c.run(
+		"",
+		"off",
+		"--yes",
+	); code != 6 || stdout != "" ||
+		!strings.Contains(stderr, "XDG_DATA_HOME") {
+		t.Errorf("off = %q, %q, %d; want it refused", stdout, stderr, code)
+	}
+
+	c.env = nil
+
+	if found := c.search("kumquat"); len(found.Hits) != 1 {
+		t.Errorf("after that a search = %+v", found)
+	}
+}

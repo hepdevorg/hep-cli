@@ -165,7 +165,7 @@ var (
 		"`hep history on` in your terminal")
 	errHistoryElsewhere = exit.New(
 		exit.Blocked,
-		"hep history reads nothing here: this command has another data directory "+
+		"hep history does nothing here: this command has another data directory "+
 			"(XDG_DATA_HOME), and there is a history, or what one goes by, in ~/.local/share/hep. If you moved your data, move the "+
 			"history files there too",
 	)
@@ -389,28 +389,47 @@ func (p *historyPolicy) limit(named []string, bound *historyBound) error {
 	return nil
 }
 
+// elsewhere is an error when this command has another data directory than the usual
+// one, which has a history or what one goes by. Neither may be passed by, and
+// deleting nothing here must not look like deleting that one.
+func (c historyCommands) elsewhere() error {
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	usual, _, err := c.usual()
+	if err != nil || dir == usual {
+		return err
+	}
+
+	for _, there := range []string{filepath.Join(usual, "history.db"), usual + historyKeptFile, usual + historyBoundFile} {
+		if _, err = os.Lstat(there); !errors.Is(err, fs.ErrNotExist) {
+			return errHistoryElsewhere
+		}
+	}
+
+	return nil
+}
+
 // bound is what the history goes by. An agent's shell can have other variables
 // than the person's, and must not get around what the person wrote or did: it is an
 // error when it is off, when the history goes by another history.yaml than path, or
 // when the person has a history.yaml or a history in the usual place and this
 // command would pass it by.
 func (c historyCommands) bound(path string) (*historyBound, error) {
+	if err := c.elsewhere(); err != nil {
+		return nil, err
+	}
+
 	dir, err := c.dir()
 	if err != nil {
 		return nil, err
 	}
 
-	usual, usualPath, err := c.usual()
+	_, usualPath, err := c.usual()
 	if err != nil {
 		return nil, err
-	}
-
-	if dir != usual {
-		for _, there := range []string{filepath.Join(usual, "history.db"), usual + historyKeptFile, usual + historyBoundFile} {
-			if _, err = os.Lstat(there); !errors.Is(err, fs.ErrNotExist) {
-				return nil, errHistoryElsewhere
-			}
-		}
 	}
 
 	kept, bound := &historyKept{}, &historyBound{}
