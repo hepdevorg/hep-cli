@@ -38,31 +38,11 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 		st = env.styleOf(cmd.OutOrStdout())
 	)
 
-	signIn := "sign in: hep login --env " + report.Env
-
-	switch workspace := report.Workspace; {
-	case report.noWorkspace:
-		signIn = "pick a workspace: hep workspaces list --env " + report.Env
-
-		fmt.Fprintf(&b, "%s · %s\n", st.Warn("No workspace selected"), report.Env)
-	case workspace != nil:
-		// The sign-in is there, so a refusal is about one product.
-		signIn = "no access with this sign-in"
-
-		fmt.Fprintf(&b, "%s · %s\n", first(workspace.Name, workspace.ID), report.Env)
-	default:
-		fmt.Fprintf(&b, "%s · %s\n", st.Hepos(), report.Env)
-	}
+	signIn := writeReportHead(&b, st, report.Env, report.Workspace, report.noWorkspace)
 
 	section := func(name, state, link string, lines ...[]string) {
-		switch state {
-		case overviewOK:
-		case overviewSignedOut:
-			lines = [][]string{{st.Warn(signIn)}}
-		case overviewUnsupported:
-			lines = [][]string{{st.Note("not offered by the service yet")}}
-		default:
-			lines = [][]string{{st.Warn("no answer; try again later")}}
+		if failure := stateText(st, state, signIn); failure != "" {
+			lines = [][]string{{failure}}
 		}
 
 		writeOverviewSection(&b, name, lines, link, style.Width(st.Label("💰", overviewIndent)))
@@ -70,6 +50,12 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 
 	section(st.Label("💰", "Spending"), report.Spending.State, report.Spending.URL,
 		report.Spending.text(report.CheckedAt, st)...)
+
+	if left := leftSummary(report.Spending.Limits, st); len(left) > 0 {
+		writeOverviewSection(&b, st.Label("⏳", "Left"), [][]string{left}, "",
+			style.Width(st.Label("💰", overviewIndent)))
+	}
+
 	section(st.Label("✅", "Approvals"), report.Approvals.State, report.Approvals.URL, report.Approvals.text())
 	section(st.Label("🧠", "Brain"), report.Brain.State, report.Brain.URL, report.Brain.text(st))
 	section(st.Label("📋", "Todo"), report.Todo.State, report.Todo.URL, report.Todo.text())
@@ -80,8 +66,44 @@ func (env *Env) printOverview(cmd *cobra.Command, report *overviewReport) error 
 	return err
 }
 
+// writeReportHead writes whose report it is, and returns what a section says
+// when it is signed out.
+func writeReportHead(
+	b *strings.Builder, st style.Style, envName string, workspace *overviewWorkspace, noWorkspace bool,
+) (signIn string) {
+	switch {
+	case noWorkspace:
+		fmt.Fprintf(b, "%s · %s\n", st.Warn("No workspace selected"), envName)
+
+		return "pick a workspace: hep workspaces list --env " + envName
+	case workspace != nil:
+		fmt.Fprintf(b, "%s · %s\n", first(workspace.Name, workspace.ID), envName)
+
+		// The sign-in is there, so a refusal is about one product.
+		return "no access with this sign-in"
+	default:
+		fmt.Fprintf(b, "%s · %s\n", st.Hepos(), envName)
+
+		return "sign in: hep login --env " + envName
+	}
+}
+
+// stateText is what a section says instead of its content, "" when it was read.
+func stateText(st style.Style, state, signIn string) string {
+	switch state {
+	case overviewOK:
+		return ""
+	case overviewSignedOut:
+		return st.Warn(signIn)
+	case overviewUnsupported:
+		return st.Note("not offered by the service yet")
+	default:
+		return st.Warn("no answer; try again later")
+	}
+}
+
 // writeOverviewSection writes one section: each of lines, its parts wrapped
-// only past overviewWidth, then its link. Everything but name starts at the
+// only past overviewWidth, then its link, if any. Everything but name starts at the
 // column margin.
 func writeOverviewSection(b *strings.Builder, name string, lines [][]string, link string, margin int) {
 	const separator = " · "
@@ -118,7 +140,11 @@ func writeOverviewSection(b *strings.Builder, name string, lines [][]string, lin
 		}
 	}
 
-	b.WriteString("\n" + indent + link + "\n")
+	if link != "" {
+		b.WriteString("\n" + indent + link)
+	}
+
+	b.WriteString("\n")
 }
 
 // text is what hepos charged today and this month, beside what the person's
@@ -139,39 +165,16 @@ func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 		today, month = s.Usage.Today, s.Usage.Month
 	}
 
-	// cost is an amount as people read it: at least so much when some requests
-	// have no known one.
 	cost := func(mark string, micros, unknown int64, usage *gateway.UsageTotals) string {
-		if micros == 0 && unknown > 0 {
-			if usage != nil && unknown >= *usage.Requests {
-				return st.Warn("cost not known")
-			}
-
-			// The others can be free, or paid for in another way.
-			return st.Warn("cost not known for " + counted(unknown, "request", "requests"))
+		var requests *int64
+		if usage != nil {
+			requests = usage.Requests
 		}
 
-		amount := shortUSD(overviewDollars(micros))
+		text, marks := costText(st, mark, micros, unknown, requests)
+		estimated, partial = estimated || marks.estimated, partial || marks.partial
 
-		if unknown > 0 {
-			partial = true
-
-			if micros < usdCent {
-				// "At least less than a cent" would say nothing.
-				amount = usd(micros)
-			}
-
-			amount += "+"
-		}
-
-		// "About less than a cent" would say nothing.
-		if strings.HasPrefix(amount, "<") {
-			mark = ""
-		}
-
-		estimated = estimated || mark != ""
-
-		return st.Amount(mark + amount)
+		return text
 	}
 
 	line := func(when string, charged, unpriced int64, usage *gateway.UsageTotals) []string {
@@ -231,20 +234,58 @@ func (s *overviewSpending) text(now time.Time, st style.Style) [][]string {
 		lines = append(lines, budgets)
 	}
 
-	var marks []string
-	if estimated {
-		marks = append(marks, st.Note("~ estimate at list price"))
-	}
-
-	if partial {
-		marks = append(marks, st.Note("+ at least this much"))
-	}
-
-	if len(marks) > 0 {
+	if marks := (costMarks{estimated: estimated, partial: partial}).legend(st); len(marks) > 0 {
 		lines = append(lines, marks)
 	}
 
 	return lines
+}
+
+// costMarks are the marks an amount has, to be explained below it.
+type costMarks struct{ estimated, partial bool }
+
+func (m costMarks) legend(st style.Style) []string {
+	var marks []string
+	if m.estimated {
+		marks = append(marks, st.Note("~ estimate at list price"))
+	}
+
+	if m.partial {
+		marks = append(marks, st.Note("+ at least this much"))
+	}
+
+	return marks
+}
+
+// costText is an amount as people read it: at least so much when some requests
+// have no known one. requests is how many there were, nil when not known.
+func costText(st style.Style, mark string, micros, unknown int64, requests *int64) (string, costMarks) {
+	if micros == 0 && unknown > 0 {
+		if requests != nil && unknown >= *requests {
+			return st.Warn("cost not known"), costMarks{}
+		}
+
+		// The others can be free, or paid for in another way.
+		return st.Warn("cost not known for " + counted(unknown, "request", "requests")), costMarks{}
+	}
+
+	amount := shortUSD(overviewDollars(micros))
+
+	if unknown > 0 {
+		if micros < usdCent {
+			// "At least less than a cent" would say nothing.
+			amount = usd(micros)
+		}
+
+		amount += "+"
+	}
+
+	// "About less than a cent" would say nothing.
+	if strings.HasPrefix(amount, "<") {
+		mark = ""
+	}
+
+	return st.Amount(mark + amount), costMarks{estimated: mark != "", partial: unknown > 0}
 }
 
 // usdCent is one cent in micros.
