@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"os"
 	"syscall"
@@ -12,7 +13,7 @@ import (
 // Stop ends the daemon and returns once it is gone: ask tells it to end, and when
 // that does not work it gets SIGTERM, then SIGKILL. The first result is the one
 // that ran, nil for none.
-func (p Place) Stop(ask func(*Running) error) (*Running, error) {
+func (p Place) Stop(ctx context.Context, ask func(context.Context, *Running) error) (*Running, error) {
 	ran, err := p.Find()
 	if err == nil && ran != nil && ran.Elsewhere() {
 		err = ErrElsewhere
@@ -33,7 +34,7 @@ func (p Place) Stop(ask func(*Running) error) (*Running, error) {
 		do   func() error
 		wait time.Duration
 	}{
-		{func() error { return ask(ran) }, 10 * time.Second},
+		{func() error { return ask(ctx, ran) }, 10 * time.Second},
 		{func() error { return ran.signal(syscall.SIGTERM) }, 5 * time.Second},
 		{func() error { return ran.signal(syscall.SIGKILL) }, 2 * time.Second},
 	} {
@@ -41,7 +42,7 @@ func (p Place) Stop(ask func(*Running) error) (*Running, error) {
 			continue
 		}
 
-		err = until(step.wait, func() (bool, error) {
+		err = until(ctx, step.wait, func() (bool, error) {
 			now, err := p.Find()
 
 			return err == nil && (now == nil || now.PID != ran.PID), err
@@ -49,7 +50,7 @@ func (p Place) Stop(ask func(*Running) error) (*Running, error) {
 		if err == nil {
 			// The lock goes a moment before the process. One that nobody collects, as
 			// in a container without an init, stays as a name only.
-			until(2*time.Second, func() (bool, error) { //nolint:errcheck,gosec // As above.
+			until(ctx, 2*time.Second, func() (bool, error) { //nolint:errcheck,gosec // As above.
 				return process.Signal(syscall.Signal(0)) != nil, nil
 			})
 
@@ -61,21 +62,23 @@ func (p Place) Stop(ask func(*Running) error) (*Running, error) {
 }
 
 // TakeOver ends the daemon and takes its lock: until Release none can start.
-func (p Place) TakeOver(ask func(*Running) error) (*Lock, *Running, error) {
+func (p Place) TakeOver(
+	ctx context.Context, ask func(context.Context, *Running) error,
+) (*Lock, *Running, error) {
 	var ended *Running
 
 	end := time.Now().Add(15 * time.Second)
 
 	// Commands that would start another one wait meanwhile. Without it, it only
 	// takes longer.
-	if leave, err := p.Gate(5 * time.Second); err == nil {
+	if leave, err := p.Gate(ctx, 5*time.Second); err == nil {
 		defer leave()
 	} else if !errors.Is(err, ErrLate) {
 		return nil, nil, err
 	}
 
 	for {
-		ran, err := p.Stop(ask)
+		ran, err := p.Stop(ctx, ask)
 		if err != nil {
 			return nil, ended, err
 		}
@@ -87,7 +90,7 @@ func (p Place) TakeOver(ask func(*Running) error) (*Lock, *Running, error) {
 		var lock *Lock
 
 		// Another command can hold it for a moment, or have just started one.
-		err = until(200*time.Millisecond, func() (bool, error) {
+		err = until(ctx, 200*time.Millisecond, func() (bool, error) {
 			lock, err = p.Take()
 			if errors.Is(err, ErrHeld) {
 				return false, nil
@@ -107,18 +110,18 @@ func (p Place) TakeOver(ask func(*Running) error) (*Lock, *Running, error) {
 
 // Settle waits until a daemon that is starting listens or has given up, so that
 // Stop finds it. It creates nothing.
-func (p Place) Settle(wait time.Duration) error {
+func (p Place) Settle(ctx context.Context, wait time.Duration) error {
 	if _, err := os.Stat(p.Dir); err != nil {
 		return ignoreMissing(err)
 	}
 
-	leave, err := p.Gate(wait) // who starts one holds it
+	leave, err := p.Gate(ctx, wait) // who starts one holds it
 	if err != nil {
 		return err
 	}
 	defer leave()
 
-	err = until(wait, func() (bool, error) {
+	err = until(ctx, wait, func() (bool, error) {
 		now, err := p.Find()
 
 		return err != nil || now == nil || now.Elsewhere() || now.Socket != "", err

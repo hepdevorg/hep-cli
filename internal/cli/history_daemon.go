@@ -45,6 +45,12 @@ const (
 	// historyAckWait is how long a command waits for the background process to
 	// take a call; the answer may take longer.
 	historyAckWait = 5 * time.Second
+	// historyPatience is how long the background process may take for an answer,
+	// beside what a search waits for new messages (historyWait). Whether it can't
+	// be reached, hangs or is slow: after that the command answers itself.
+	historyPatience = 6 * time.Second
+	// historyGrace is what the command's own answer may then take beside its waits.
+	historyGrace = 2 * time.Second
 )
 
 // historyCall is one line to the background process.
@@ -94,11 +100,33 @@ type historyBackground struct {
 
 func percent(done, all int64) string { return strconv.FormatInt(100*done/max(1, all), 10) + "%" }
 
-// place is the background process's: one of a person's, for their history.
+// place is the background process's: one of a person's, for their history. It is
+// where the first one was, whatever XDG_STATE_HOME a command has: two processes, or
+// one that `off` does not find, would keep what is deleted.
 func (c historyCommands) place() (daemon.Place, error) {
+	place := daemon.Place{Name: "history"}
+
+	dir, err := c.dir()
+	if err != nil {
+		return place, err
+	}
+
+	bound := &historyBound{}
+	if readHistoryFile(dir+historyBoundFile, bound) == nil && bound.State != "" {
+		place.Dir = bound.State
+
+		return place, nil
+	}
+
+	place.Dir, err = c.stateDir()
+
+	return place, err
+}
+
+func (c historyCommands) stateDir() (string, error) {
 	state, err := c.env.Source.StateHome()
 
-	return daemon.Place{Dir: filepath.Join(state, "hep"), Name: "history"}, err
+	return filepath.Join(state, "hep"), err
 }
 
 // paths names the history and the configuration, for a caller and the process to
@@ -644,6 +672,8 @@ type historyUnavailable struct {
 	quiet bool
 }
 
+var errHistoryHangs = &historyUnavailable{why: "it does not answer; `hep history shutdown` ends it"}
+
 func (e *historyUnavailable) Error() string { return e.why }
 
 // call sends one call and reads the reply to its end. A nil taken reply is a
@@ -693,13 +723,15 @@ func (c historyCommands) call(ctx context.Context, at *daemon.Running, call *his
 		return reply, err
 	}
 
-	conn.SetReadDeadline(time.Time{}) //nolint:errcheck,gosec // As above.
+	// It took the call, and answers as long as the caller waits.
+	limit, _ := ctx.Deadline()
+	conn.SetReadDeadline(limit) //nolint:errcheck,gosec // As above.
 
 	return reply, read()
 }
 
-func (c historyCommands) stopCall(at *daemon.Running) error {
-	_, err := c.call(context.Background(), at, &historyCall{Op: "stop"})
+func (c historyCommands) stopCall(ctx context.Context, at *daemon.Running) error {
+	_, err := c.call(ctx, at, &historyCall{Op: "stop"})
 
 	return err
 }
@@ -732,15 +764,27 @@ func (c historyCommands) ask(ctx context.Context, ask *historyAsk) (*historyAnsw
 		}
 	}
 
-	reply, err := c.reach(ctx, &historyCall{Op: "ask", Proxy: c.proxy(), Ask: ask})
+	limited, cancel := context.WithTimeout(ctx, c.hooks().Wait+c.hooks().Patience)
+	defer cancel()
+
+	reply, err := c.reach(limited, &historyCall{Op: "ask", Proxy: c.proxy(), Ask: ask})
+
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+
+	if limited.Err() != nil {
+		err = errHistoryHangs
 	}
 
 	if err != nil {
 		if unavailable, ok := errors.AsType[*historyUnavailable](err); !ok || !unavailable.quiet {
 			c.env.noteOnce("hep: the background process of hep history does not answer (" + err.Error() +
 				"), so this command does the work itself")
+		}
+
+		if errors.Is(err, errHistoryHangs) {
+			return c.answerSoon(ctx, ask)
 		}
 
 		return c.answer(ctx, ask, nil)
@@ -755,6 +799,51 @@ func (c historyCommands) ask(ctx context.Context, ask *historyAsk) (*historyAnsw
 	}
 
 	return reply.Answer, nil
+}
+
+// answerSoon is answer beside a process that hangs. It can hold any lock of the
+// database, and SQLite does not always let a wait for one be ended: after the limit
+// the command goes without an answer.
+func (c historyCommands) answerSoon(ctx context.Context, ask *historyAsk) (*historyAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.hooks().Wait+history.AnswerPatience+historyGrace)
+	defer cancel()
+
+	// What it leaves behind may still write notes when the command is done.
+	var notes bytes.Buffer
+
+	env := *c.env
+	env.Stderr, env.warned = &notes, xsync.NewMap[string, struct{}]()
+
+	type result struct {
+		answer *historyAnswer
+		err    error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		answer, err := historyCommands{env: &env}.answer(ctx, ask, nil)
+		done <- result{answer, err}
+	}()
+
+	select {
+	case r := <-done:
+		if notes.Len() > 0 {
+			c.env.noteOnce(strings.TrimSuffix(notes.String(), "\n"))
+		}
+
+		if errors.Is(r.err, context.DeadlineExceeded) {
+			return nil, errHistoryBusy
+		}
+
+		return r.answer, r.err
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errHistoryBusy
+		}
+
+		return nil, ctx.Err()
+	}
 }
 
 // reach calls the background process, and first starts or replaces it.
@@ -779,7 +868,7 @@ func (c historyCommands) reach(ctx context.Context, call *historyCall) (*history
 		return reply, err
 	}
 
-	leave, err := place.Gate(2 * historyAckWait)
+	leave, err := place.Gate(ctx, 2*historyAckWait)
 	if err != nil {
 		return nil, err
 	}
@@ -837,7 +926,7 @@ func (c historyCommands) tryCall(
 			return nil, errHistoryStart
 		}
 
-		return nil, &historyUnavailable{why: "it does not answer; `hep history shutdown` ends it"}
+		return nil, errHistoryHangs
 	case reply.Refused == "place":
 		return nil, &historyUnavailable{why: "it is another history's, because XDG_DATA_HOME or XDG_CONFIG_HOME differ"}
 	case reply.Refused != "":
@@ -846,7 +935,7 @@ func (c historyCommands) tryCall(
 			return nil, &historyUnavailable{why: "it is of the newer hep " + terminalText(reply.Version)}
 		}
 
-		if _, err = place.Stop(c.stopCall); err != nil {
+		if _, err = place.Stop(ctx, c.stopCall); err != nil {
 			return nil, err
 		}
 
@@ -904,11 +993,11 @@ func (c historyCommands) shutdown() *cobra.Command {
 				return err
 			}
 
-			if err = place.Settle(2 * historyAckWait); err != nil {
+			if err = place.Settle(cmd.Context(), 2*historyAckWait); err != nil {
 				return err
 			}
 
-			ran, err := place.Stop(c.stopCall)
+			ran, err := place.Stop(cmd.Context(), c.stopCall)
 			if err != nil {
 				return err
 			}

@@ -19,7 +19,7 @@ import (
 func testStore(t *testing.T, dir string) *Store {
 	t.Helper()
 
-	s, err := Open(t.Context(), dir, nil)
+	s, err := Open(t.Context(), dir, nil, Patience)
 	if errors.Is(err, ErrNone) {
 		s, err = Create(t.Context(), dir, nil, &Excluded{})
 	}

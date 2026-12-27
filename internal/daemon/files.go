@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -295,7 +296,7 @@ func (p Place) Tidy() error {
 // Gate is held while a process looks for the daemon and starts one, so that many
 // commands at once start one. It is a lock of the directory itself and leaves no
 // file.
-func (p Place) Gate(wait time.Duration) (release func(), err error) {
+func (p Place) Gate(ctx context.Context, wait time.Duration) (release func(), err error) {
 	if err = p.make(); err != nil {
 		return nil, err
 	}
@@ -305,7 +306,7 @@ func (p Place) Gate(wait time.Duration) (release func(), err error) {
 		return nil, err
 	}
 
-	err = until(wait, func() (bool, error) {
+	err = until(ctx, wait, func() (bool, error) {
 		err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return false, nil
@@ -325,7 +326,7 @@ var ErrLate = errors.New("it took too long")
 
 // until asks done every few milliseconds, for a command that waits for another
 // process; the daemon itself never does.
-func until(wait time.Duration, done func() (bool, error)) error {
+func until(ctx context.Context, wait time.Duration, done func() (bool, error)) error {
 	limit := time.NewTimer(wait)
 	defer limit.Stop()
 
@@ -341,6 +342,8 @@ func until(wait time.Duration, done func() (bool, error)) error {
 		case <-again.C:
 		case <-limit.C:
 			return ErrLate
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 }

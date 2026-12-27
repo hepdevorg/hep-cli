@@ -78,15 +78,13 @@ func (s *Store) Purge() error {
 	}
 
 	// A search must not wait long for this; whoever comes next tries again.
-	if err = s.db.BusyTimeout(purgeWait); err != nil {
-		return err
-	}
+	patience, tired := s.patience, s.tired
+	s.patience = min(patience, purgeWait)
 
 	_, _, err = s.db.WALCheckpoint("main", sqlite3.CHECKPOINT_TRUNCATE)
 
-	if e := s.db.BusyTimeout(busyWait); e != nil {
-		return errors.Join(err, e)
-	}
+	// A reader in the way is no reason to wait for nothing else.
+	s.patience, s.tired = patience, tired
 
 	if errors.Is(err, sqlite3.BUSY) || errors.Is(err, sqlite3.LOCKED) {
 		return ErrDeletionPending

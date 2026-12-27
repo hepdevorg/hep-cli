@@ -18,6 +18,8 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
+
+	"github.com/hepdevorg/hep-cli/internal/daemon"
 )
 
 // eventually waits for something another process does.
@@ -474,37 +476,6 @@ func TestHistoryAnswersWithoutTheBackground(t *testing.T) {
 
 		if err := os.Remove(m.state()); err != nil {
 			t.Fatal(err)
-		}
-	})
-
-	t.Run("it hangs", func(t *testing.T) {
-		m := newMachine(t)
-		m.transcript("s1", m.messages("s1", 0, 1)...)
-		m.find("kumquat")
-
-		// In the middle of closing the database it would let nobody read it.
-		eventually(t, "it has nothing to do", func() bool {
-			stdout, _, _ := m.hep("status")
-
-			return strings.Contains(stdout, "it does: nothing")
-		})
-
-		pid := m.pid()
-		if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-			t.Fatal(err)
-		}
-
-		stdout, stderr, code := m.hep("search", "kumquat")
-		if code != 0 || !strings.Contains(stdout, "kumquat number 0") ||
-			!strings.Contains(stderr, "`hep history shutdown` ends it") {
-			t.Errorf("search = %q, %q, %d", stdout, stderr, code)
-		}
-
-		if stdout, _, code = m.hep(
-			"shutdown",
-		); code != 0 || !strings.Contains(stdout, "has ended") ||
-			syscall.Kill(pid, 0) == nil {
-			t.Errorf("shutdown = %q, %d", stdout, code)
 		}
 	})
 }
@@ -1113,4 +1084,167 @@ func TestHistoryStatusIsNoWork(t *testing.T) {
 
 		return strings.Contains(m.log(), "renewed true")
 	})
+}
+
+// Regression: a process that hangs takes the answer with it, for ever or with
+// SQLite's own error: it can hold any of the database's locks just then.
+func TestHistoryAnswersBesideAHungProcess(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the locks are taken as on Linux")
+	}
+
+	for held, readable := range map[string]bool{
+		"nothing": true, "a read": true, "a write": true, "checkpoint": true, "recovery": true, "the start": false, "the end": false,
+	} {
+		t.Run(held, func(t *testing.T) {
+			t.Parallel() // They mostly wait.
+
+			m := newMachine(t)
+			m.transcript("s1", m.messages("s1", 0, 1)...)
+
+			number := strconv.FormatInt(m.find("kumquat").Hits[0].Number, 10)
+			pid := m.hang(held)
+
+			m.transcript("s2", header("s2", "/src/shop"), person("b1", "a new kumquat"))
+
+			for _, args := range [][]string{{"search", "kumquat"}, {"show", number}} {
+				begun := time.Now()
+				stdout, stderr, code := m.hep(args...)
+
+				if took := time.Since(begun); took > 8*time.Second {
+					t.Errorf("%v took %s", args, took)
+				}
+
+				switch {
+				case strings.Contains(stderr, "sqlite3"):
+					t.Errorf("%v ended with SQLite's words: %q", args, stderr)
+				case readable && (code != 0 || !strings.Contains(stdout, "kumquat number 0") || !strings.Contains(stderr, "hep history shutdown")):
+					t.Errorf("%v = %q, %q, %d; want what is stored, and what to do", args, stdout, stderr, code)
+				case !readable && (code != 6 || stdout != "" || !strings.Contains(stderr, "holds the history")):
+					t.Errorf("%v = %q, %q, %d; want why, and what to do", args, stdout, stderr, code)
+				}
+			}
+
+			// To forget something ends the process, when it can be read what that is.
+			stdout, stderr, code := m.hep("forget", "--session", "s1", "--yes")
+			if strings.Contains(stderr, "sqlite3") || readable != (code == 0) || !readable && code != 6 {
+				t.Errorf("forget = %q, %q, %d", stdout, stderr, code)
+			}
+
+			if !readable {
+				if stdout, _, code = m.hep("shutdown"); code != 0 {
+					t.Errorf("shutdown = %q, %d", stdout, code)
+				}
+			}
+
+			if syscall.Kill(pid, 0) == nil {
+				t.Error("the process that hung is still there")
+			}
+		})
+	}
+}
+
+// hang stops the background process while it holds a lock, and gives its PID. The
+// commands after that have little patience.
+func (m *machine) hang(held string) int {
+	m.t.Helper()
+
+	pid := m.pid()
+
+	m.program.Hang, m.program.Wait, m.program.Patience = held, 200, 300
+	m.save()
+
+	if err := syscall.Kill(pid, syscall.SIGUSR1); err != nil {
+		m.t.Fatal(err)
+	}
+
+	eventually(m.t, "it hangs", func() bool {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			m.t.Fatal(err)
+		}
+
+		return bytes.Contains(stat, []byte(") T "))
+	})
+
+	return pid
+}
+
+// Regression: a process that took the question and then hangs keeps the command
+// waiting for ever.
+func TestHistoryBackgroundThatNeverAnswers(t *testing.T) {
+	m := newMachine(t)
+	m.transcript("s1", m.messages("s1", 0, 1)...)
+	m.find("kumquat")
+	m.hep("shutdown")
+
+	m.program.Wait, m.program.Patience = 200, 300
+	m.save()
+
+	lock, err := daemon.Place{Dir: m.state(), Name: "history"}.Take()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer lock.Release() //nolint:errcheck // The directory goes with the test.
+
+	listener, err := lock.Listen(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer listener.Close() //nolint:errcheck // As above.
+
+	if err = lock.Announce(listener.Addr().String(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+
+			if _, err = conn.Write([]byte(`{"protocol":1,"taken":true}` + "\n")); err != nil {
+				return
+			}
+
+			defer conn.Close() //nolint:errcheck // It stays open for as long as the test.
+		}
+	}()
+
+	begun := time.Now()
+
+	stdout, stderr, code := m.hep("search", "kumquat")
+	if code != 0 || !strings.Contains(stdout, "kumquat number 0") ||
+		strings.Count(stderr, "does the work itself") != 1 ||
+		time.Since(begun) > 10*time.Second {
+		t.Errorf("search = %q, %q, %d after %s", stdout, stderr, code, time.Since(begun))
+	}
+}
+
+// Regression: a command with another XDG_STATE_HOME does not find the process: it
+// says that none runs, starts a second one, or deletes beside it.
+func TestHistoryBackgroundIsFoundWithOtherVariables(t *testing.T) {
+	m := newMachine(t)
+	m.transcript("s1", m.messages("s1", 0, 1)...)
+	m.find("kumquat")
+
+	pid := m.pid()
+	m.extra = []string{
+		"XDG_STATE_HOME=" + filepath.Join(m.home, "other"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(m.home, "run"),
+	}
+
+	if len(m.find("kumquat").Hits) != 1 || m.pid() != pid {
+		t.Errorf("a search went to another process than %d", pid)
+	}
+
+	if stdout, _, code := m.hep(
+		"shutdown",
+	); code != 0 || !strings.Contains(stdout, strconv.Itoa(pid)) ||
+		syscall.Kill(pid, 0) == nil {
+		t.Errorf("shutdown = %q, %d", stdout, code)
+	}
 }

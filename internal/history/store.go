@@ -30,8 +30,11 @@ const (
 	databaseName = "history.db"
 	// newDatabaseName is one that Create has not finished.
 	newDatabaseName = "new.db"
-	// busyWait is how long a command waits for another hep's write.
-	busyWait = 5 * time.Second
+	// Patience is how long a command that changes the history waits for another
+	// process's lock.
+	Patience = 5 * time.Second
+	// AnswerPatience is that of a command that only wants an answer.
+	AnswerPatience = 2 * time.Second
 	// schemaVersion is the layout below, in the database's user_version.
 	schemaVersion = 2
 )
@@ -72,6 +75,12 @@ var ErrNone = exit.New(exit.NotFound, "hep history has read nothing yet; `hep hi
 
 // Store is the open database. One goroutine uses it.
 type Store struct {
+	// patience is how long it waits for one lock, waiting since when, and tired
+	// whether that was in vain.
+	patience time.Duration
+	waiting  time.Time
+	tired    bool
+
 	// Disk tells which directories are the same.
 	Disk Disk
 	// Check, if there is one, is called between the steps of a reading, and may end
@@ -125,7 +134,7 @@ func Create(ctx context.Context, dir string, key []byte, left *Excluded) (*Store
 		return nil, err
 	}
 
-	s, err := connect(ctx, dir, newDatabaseName, key)
+	s, err := connect(ctx, dir, newDatabaseName, key, Patience)
 	if err != nil {
 		return nil, errors.Join(err, os.Remove(path))
 	}
@@ -149,11 +158,11 @@ func Create(ctx context.Context, dir string, key []byte, left *Excluded) (*Store
 		return nil, err
 	}
 
-	return Open(ctx, dir, key)
+	return Open(ctx, dir, key, Patience)
 }
 
 // Open opens the database in dir.
-func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
+func Open(ctx context.Context, dir string, key []byte, patience time.Duration) (*Store, error) {
 	if found, err := Exists(dir); err != nil || !found {
 		return nil, errors.Join(err, ErrNone)
 	}
@@ -162,7 +171,7 @@ func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 		return nil, err
 	}
 
-	s, err := connect(ctx, dir, databaseName, key)
+	s, err := connect(ctx, dir, databaseName, key, patience)
 	if err != nil {
 		return nil, err
 	}
@@ -184,27 +193,49 @@ func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 	return s, nil
 }
 
-// Chosen is the one omp profile that a history of version 1 was set up to read,
-// and the directory of its sessions; "" for a later one. It changes nothing.
-func Chosen(ctx context.Context, dir string, key []byte) (profile, sessions string, err error) {
+// Before is what only the history itself knows when a later hep finds one.
+type Before struct {
+	// Profile is the one omp profile that a history of version 1 was set up to
+	// read, and Sessions the directory of its sessions; "" for a later one.
+	Profile, Sessions string
+	Projects          []string
+	LeftSessions      []string
+}
+
+// Look reads that, and changes nothing.
+func Look(ctx context.Context, dir string, key []byte, patience time.Duration) (before *Before, err error) {
 	if err = private(dir); err != nil {
-		return "", "", err
+		return nil, err
 	}
 
-	s, err := connect(ctx, dir, databaseName, key)
+	s, err := connect(ctx, dir, databaseName, key, patience)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 
 	defer func() { err = errors.Join(err, s.Close()) }()
 
-	if profile, err = s.Setting("profile"); err != nil {
-		return "", "", unreadable(err)
+	before = &Before{}
+	if before.Profile, err = s.Setting("profile"); err != nil {
+		return nil, unreadable(err)
 	}
 
-	sessions, err = s.Setting("sessions")
+	if before.Sessions, err = s.Setting("sessions"); err != nil {
+		return nil, err
+	}
 
-	return profile, sessions, err
+	return before, s.run(
+		"SELECT kind, value FROM excluded WHERE kind IN ('project','session')",
+		func(row *sqlite3.Stmt) error {
+			if row.ColumnText(0) == "project" {
+				before.Projects = append(before.Projects, row.ColumnText(1))
+			} else {
+				before.LeftSessions = append(before.LeftSessions, row.ColumnText(1))
+			}
+
+			return nil
+		},
+	)
 }
 
 // rebuild empties a history of version 1, which knew one profile only: what is
@@ -286,7 +317,9 @@ func private(dir string) error {
 	return nil
 }
 
-func connect(ctx context.Context, dir, file string, key []byte) (*Store, error) {
+func connect(
+	ctx context.Context, dir, file string, key []byte, patience time.Duration,
+) (*Store, error) {
 	// The key is a parameter of the name SQLite opens and never leaves this
 	// process: no statement and no error holds it.
 	// mode=rw: one that was deleted meanwhile is not made again.
@@ -302,7 +335,9 @@ func connect(ctx context.Context, dir, file string, key []byte) (*Store, error) 
 
 	s := &Store{Disk: OSDisk{}, db: db, dir: dir}
 
-	err = db.BusyTimeout(busyWait)
+	s.patience = patience
+
+	err = db.BusyHandler(s.waits)
 	if err == nil {
 		err = fts5.Register(db)
 	}
@@ -352,9 +387,35 @@ func removeDatabase(path string) (err error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Busy reports whether err is another process holding the write lock for longer
-// than busyWait, as one that was suspended does.
-func Busy(err error) bool { return errors.Is(err, sqlite3.BUSY) }
+// waits is asked again and again while another process holds a lock. Once it has
+// lost its patience it waits for no lock any more: whoever holds one for that long
+// may be suspended, and can hold all of them.
+func (s *Store) waits(ctx context.Context, count int) bool {
+	if s.tired {
+		return false
+	}
+
+	if count == 0 {
+		s.waiting = time.Now()
+	} else if time.Since(s.waiting) >= s.patience {
+		s.tired = true
+
+		return false
+	}
+
+	select {
+	case <-time.After(2 * time.Millisecond):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Busy reports whether err is another process holding a lock of the database for
+// too long, as one that was suspended does.
+// SQLite calls it a protocol error when that one stopped while it set up what the
+// connections share; that takes 10 seconds, whatever the patience.
+func Busy(err error) bool { return errors.Is(err, sqlite3.BUSY) || errors.Is(err, sqlite3.PROTOCOL) }
 
 // write runs f in one transaction that holds the write lock from its start.
 func (s *Store) write(f func() error) (err error) {

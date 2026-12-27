@@ -108,7 +108,7 @@ func (c historyCommands) report(ctx context.Context) (status *historyStatus, err
 		}
 	}
 
-	run, err := c.open(ctx, policy)
+	run, err := c.open(ctx, policy, history.AnswerPatience)
 	if errors.Is(err, history.ErrNone) {
 		return status, c.reportKept(status, visible)
 	}
@@ -369,9 +369,24 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 		return err
 	}
 
-	kept, lost := c.kept()
-	if lost != nil {
-		kept = &historyKept{}
+	path, err := c.configPath()
+	if err != nil {
+		return err
+	}
+
+	// Where the history goes by another history.yaml, this command has other
+	// variables than the person: its key can be elsewhere, too.
+	if _, err = c.bound(path); errors.Is(err, errHistoryOther) {
+		return err
+	}
+
+	kept, bound := &historyKept{}, &historyBound{}
+
+	unkept := readHistoryFile(dir+historyKeptFile, kept)
+
+	unbound := readHistoryFile(dir+historyBoundFile, bound)
+	if unbound != nil {
+		bound = &historyBound{}
 	}
 
 	_, err = os.Lstat(dir)
@@ -385,11 +400,9 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 		return err
 	}
 
-	err = c.quietly(func(lock *daemon.Lock) error {
-		if !kept.Off {
-			lost = errors.Join(lost, c.remember(cmd.Context(), kept))
-
-			if err := c.rememberChoice(cmd.Context()); err != nil {
+	err = c.quietly(cmd.Context(), func(lock *daemon.Lock) error {
+		if !kept.Off || kept.Lost || bound.Config == "" || unkept != nil {
+			if err := c.rescue(cmd.Context(), dir, kept, bound, unkept, unbound); err != nil {
 				return err
 			}
 		}
@@ -400,10 +413,10 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 			return err
 		}
 
-		if lost != nil {
+		if kept.Lost {
 			c.env.noteOnce(
-				"hep: what you left out with `hep history forget` could not be read, so it is not kept; write it under " +
-					"exclude_projects in history.yaml before you turn hep history on again",
+				"hep: what you left out with `hep history forget` could not be read. hep history reads nothing " +
+					"until a person has written it in history.yaml and run `hep history on`",
 			)
 		}
 
@@ -425,27 +438,6 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 
 	_, err = fmt.Fprintln(cmd.OutOrStdout(),
 		"hep history is off and stays off. Its file, its key and the search model are deleted.")
-
-	return err
-}
-
-// remember takes what is left out over from the history that is to be deleted.
-func (c historyCommands) remember(ctx context.Context, kept *historyKept) (err error) {
-	run, err := c.open(ctx, nil)
-	if errors.Is(err, history.ErrNone) {
-		return nil
-	}
-
-	if err != nil {
-		return err
-	}
-
-	defer func() { err = errors.Join(err, run.Close()) }()
-
-	left, err := run.Excluded()
-	if err == nil {
-		kept.Projects, kept.Sessions = left.Projects, left.Sessions
-	}
 
 	return err
 }
@@ -492,15 +484,11 @@ func (c historyCommands) remove(dir string, gone bool) error {
 	}
 }
 
-// allow undoes `off`, and has the history go by the history.yaml in path.
+// allow undoes `off`, and has the history go by the history.yaml in path. What is
+// lost stays lost: the person was told.
 func (c historyCommands) allow(ctx context.Context, path string) error {
 	dir, err := c.dir()
 	if err != nil {
-		return err
-	}
-
-	// The choice of a profile counts, whichever file it is.
-	if err = c.rememberChoice(ctx); err != nil {
 		return err
 	}
 
@@ -513,12 +501,31 @@ func (c historyCommands) allow(ctx context.Context, path string) error {
 		return err
 	}
 
+	// `off` could not delete a history that alone knows what is left out.
+	if found, err := history.Exists(dir); err != nil {
+		return err
+	} else if found && (bound.Config == "" || kept.Lost) {
+		if err = c.carry(ctx, dir, path, bound); err != nil {
+			return err
+		}
+
+		if kept, err = c.kept(); err != nil {
+			return err
+		}
+	}
+
+	if bound.State == "" {
+		if bound.State, err = c.stateDir(); err != nil {
+			return err
+		}
+	}
+
 	bound.Config, bound.Moved = path, true
 	if err = writeHistoryFile(dir+historyBoundFile, bound); err != nil {
 		return err
 	}
 
-	kept.Off = false
+	kept.Off, kept.Lost = false, false
 
 	return c.keep(kept)
 }
@@ -547,7 +554,7 @@ func (c historyCommands) on() *cobra.Command {
 			text := "hep history is not off."
 
 			_, err := c.policy(cmd.Context())
-			if errors.Is(err, errHistoryOff) || errors.Is(err, errHistoryOther) {
+			if errors.Is(err, errHistoryOff) || errors.Is(err, errHistoryOther) || errors.Is(err, errHistoryLost) {
 				if !c.interactive() {
 					return exit.New(exit.Blocked, "turning hep history on again needs a person at a terminal")
 				}
@@ -555,6 +562,15 @@ func (c historyCommands) on() *cobra.Command {
 				path, e := c.configPath()
 				if e != nil {
 					return e
+				}
+
+				if kept, e := c.kept(); e == nil && kept.Lost || errors.Is(err, errHistoryLost) {
+					fmt.Fprintf(
+						cmd.ErrOrStderr(),
+						"hep: what you had left out with `hep history forget` is lost, and is read again "+
+							"after a yes. First write it under exclude_projects in %s\n",
+						terminalText(path),
+					)
 				}
 
 				if err = c.sure(cmd, false, "Read your agent conversations again, from the next search on, by "+

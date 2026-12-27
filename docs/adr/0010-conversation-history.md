@@ -142,7 +142,9 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
     searches, 14 MB after; in 60 idle seconds no measurable CPU time and 2 context switches. `off` and `forget` go further: they
     end it, hold its lock while they delete, and let the next search start it.
 
-    *Without it everything works.* If it can't start, the command answers itself and says so once.
+    *Without it everything works.* If it can't start, the command answers itself and says so once. If it hangs, it can hold
+    any lock of the database. So one limit holds for the process's answer and one for the command's own, whatever SQLite
+    waits for, and a test stops the process at each of SQLite's locks.
 
 11. **Profiles are apart unless linked.** One index holds all profiles, and each session knows its own. Every query is
     limited to the sessions the caller sees, including passages by number, copies in forks and the counts of `status`. This prevents
@@ -154,7 +156,12 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
     a profile, so that a scheduled agent doesn't get everything by default. omp's directories are looked for in the
     person's home alone: a variable of an agent's shell never adds a place to read. The history records which
     `history.yaml` it goes by, and a command with another one is refused: such a variable must not get around what is left
-    out either. A person's file or history in the usual place is never passed by, not by the first command either.
+    out either. A person's file or history in the usual place is never passed by, not by the first command either. The history
+    also records where the process keeps its files, so that no command misses it.
+
+    What `forget` left out is in a plain file beside the history as well, from the start: neither `off` nor a new history
+    may depend on a key, a credential store or a variable to know it. When it is lost, nothing is read until a
+    person at a terminal has been told and says yes. A test runs every command with each of the variables changed.
 
 12. **Other harnesses follow one by one**, each when hep can tell in its transcripts what the person typed from what was
     pasted, injected or printed by a tool. Their profiles are where they keep an account:

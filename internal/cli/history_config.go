@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/history"
@@ -50,10 +51,30 @@ type historyPolicy struct {
 
 // historyKept is what outlives `hep history off`: that it is off, and what the
 // person had left out with `hep history forget`.
+//
+// It has them from the moment they are left out, beside the history itself: `off`
+// must not depend on a key, a credential store or a variable to know them.
 type historyKept struct {
-	Off      bool     `json:"off"`
+	Off bool `json:"off"`
+	// Lost is whether they could not be read when the history was deleted. Nothing is
+	// read then until a person says so.
+	Lost     bool     `json:"lost,omitempty"`
 	Projects []string `json:"projects,omitempty"`
 	Sessions []string `json:"sessions,omitempty"`
+}
+
+func (k *historyKept) add(projects, sessions []string) {
+	for _, name := range projects {
+		if !slices.Contains(k.Projects, name) {
+			k.Projects = append(k.Projects, name)
+		}
+	}
+
+	for _, id := range sessions {
+		if !slices.Contains(k.Sessions, id) {
+			k.Sessions = append(k.Sessions, id)
+		}
+	}
 }
 
 func (c historyCommands) configPath() (string, error) {
@@ -71,7 +92,9 @@ func (c historyCommands) configPath() (string, error) {
 type historyBound struct {
 	Config string `json:"config,omitempty"`
 	// Moved is whether a person said that Config is right.
-	Moved    bool     `json:"config_moved,omitempty"`
+	Moved bool `json:"config_moved,omitempty"`
+	// State is the directory of the background process.
+	State    string   `json:"state,omitempty"`
 	Projects []string `json:"projects,omitempty"`
 	// Profile is the one that `hep history setup` was told to read, which hep had
 	// until v0.1.39 and which promised to read no other. It counts until
@@ -82,7 +105,7 @@ type historyBound struct {
 
 // The files of hep's own beside the history's directory, which outlive `off`.
 const (
-	historyKeptFile  = "-off.json"
+	historyKeptFile  = "-left-out.json"
 	historyBoundFile = "-settings.json"
 	historyLockFile  = ".lock"
 )
@@ -133,7 +156,8 @@ func readHistoryFile(path string, into any) error {
 
 	if err != nil {
 		return exit.With(exit.Blocked, fmt.Errorf("hep history reads nothing: %s, which says whether it is off and "+
-			"what it goes by, can't be read: %w", terminalText(path), err))
+			"what it goes by, can't be read: %w. A person can start again in a terminal, with `hep history off` and "+
+			"`hep history on`", terminalText(path), err))
 	}
 
 	return nil
@@ -160,6 +184,11 @@ func writeHistoryFile(path string, what any) error {
 var (
 	errHistoryOff = exit.New(exit.Blocked,
 		"hep history is off, and no search turns it on; a person does, in a terminal, with `hep history on`")
+	errHistoryLost = exit.New(
+		exit.Blocked,
+		"hep history reads nothing: what you left out with `hep history forget` is lost. A "+
+			"person can write it under exclude_projects in history.yaml, and then run `hep history on` in a terminal",
+	)
 	errHistoryOther = exit.New(exit.Blocked, "hep history reads nothing here: this command has another history.yaml "+
 		"(XDG_CONFIG_HOME) than the one the history goes by, or than the one in ~/.config/hep. If you moved the file, run "+
 		"`hep history on` in your terminal")
@@ -213,18 +242,23 @@ func (c historyCommands) policy(ctx context.Context) (*historyPolicy, error) {
 		return nil, err
 	}
 
-	fresh := *bound
-	fresh.Config = path
+	dir, err := c.dir()
+	if err != nil {
+		return nil, err
+	}
 
-	if bound.Config == "" {
-		if err = c.choice(ctx, &fresh); err != nil {
-			if settings.Profiles == nil {
-				return nil, errHistoryChoice(err) // The next command tries again.
-			}
+	begun, err := history.Exists(dir)
+	if err != nil {
+		return nil, err
+	}
 
-			fresh.Unknown = true // should profiles be deleted from the file
+	if begun && bound.Config == "" {
+		if err = c.carry(ctx, dir, path, bound); err != nil {
+			return nil, err // The next command tries again.
 		}
 	}
+
+	fresh := *bound
 
 	if err = policy.limit(settings.Profiles, &fresh); err != nil {
 		return nil, wrong(err)
@@ -258,98 +292,163 @@ func (c historyCommands) policy(ctx context.Context) (*historyPolicy, error) {
 		policy.left = append(policy.left, names)
 	}
 
-	if bound.Config == path && len(fresh.Projects) == len(bound.Projects) { // nothing is new
-		return policy, nil
-	}
-
 	// Before the first search nothing is written.
-	dir, err := c.dir()
-	if err != nil {
-		return nil, err
-	}
-
-	if found, err := history.Exists(dir); err != nil || !found {
-		return policy, err
+	if !begun || len(fresh.Projects) == len(bound.Projects) {
+		return policy, nil
 	}
 
 	return policy, writeHistoryFile(dir+historyBoundFile, fresh)
 }
 
-func errHistoryChoice(err error) error {
-	return exit.With(
-		exit.Blocked,
-		fmt.Errorf("hep history reads nothing: it can't tell which omp profile you chose with "+
-			"`hep history setup`, and that one only is to be read. Name it under profiles in history.yaml, for example "+
-			"profiles: [omp/default], or write [all]: %w", err),
-	)
-}
+// carry takes over, once, what only a history of an earlier hep knows: what the
+// person left out, and the profile they chose with `hep history setup`. Until that
+// is written down nothing is read.
+func (c historyCommands) carry(ctx context.Context, dir, path string, bound *historyBound) error {
+	before, err := c.look(ctx, dir)
+	if err != nil {
+		return exit.With(
+			exit.Blocked,
+			fmt.Errorf("hep history reads nothing: it can't tell what you left out, or which "+
+				"profile you chose with `hep history setup`: %w", err),
+		)
+	}
 
-// choice takes the profile over that the person chose with `hep history setup`.
-// It is an error when that can't be read, or now means other conversations.
-func (c historyCommands) choice(ctx context.Context, bound *historyBound) error {
-	dir, err := c.dir()
+	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", history.Patience)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	kept, err := c.kept()
 	if err != nil {
 		return err
 	}
 
-	if found, err := history.Exists(dir); err != nil || !found {
+	kept.add(before.Projects, before.LeftSessions)
+
+	if err = c.keep(kept); err != nil {
 		return err
 	}
 
-	var key []byte
+	if bound.Config != "" {
+		return nil
+	}
+
+	return c.bind(dir, path, before, bound)
+}
+
+// look reads what the history in dir knows of that.
+func (c historyCommands) look(ctx context.Context, dir string) (*history.Before, error) {
+	var (
+		key []byte
+		err error
+	)
+
 	if !c.hooks().Plain {
 		if key, _, err = c.key(dir); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	profile, sessions, err := history.Chosen(ctx, dir, key)
-	if err != nil || profile == "" {
+	return history.Look(ctx, dir, key, history.AnswerPatience)
+}
+
+// bind has the history in dir go by path from now on, with the profile chosen
+// before; nil is a choice that can't be known.
+func (c historyCommands) bind(dir, path string, before *history.Before, bound *historyBound) (err error) {
+	bound.Config = path
+
+	if bound.State, err = c.stateDir(); err != nil {
 		return err
 	}
 
+	bound.Unknown = before == nil
+
+	if before != nil && before.Profile != "" {
+		if bound.Profile, err = c.chosen(before); err != nil {
+			return err
+		}
+
+		// It means other conversations now, or none.
+		bound.Unknown = bound.Profile == ""
+	}
+
+	return writeHistoryFile(dir+historyBoundFile, bound)
+}
+
+// chosen is the ID of the profile chosen before, when its conversations are where
+// they were then.
+func (c historyCommands) chosen(before *history.Before) (string, error) {
 	home, err := c.env.Source.Home()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	from, err := historySources(home, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	for _, source := range from.List {
-		if source.ID == "omp/"+profile && source.Sessions == filepath.Clean(sessions) {
-			bound.Profile = source.ID
-
-			return nil
+		if source.ID == "omp/"+before.Profile && source.Sessions == filepath.Clean(before.Sessions) {
+			return source.ID, nil
 		}
 	}
 
-	return errors.New("its conversations are not where they were then")
+	return "", nil
 }
 
-// rememberChoice keeps the choice while the history that has it is deleted.
-func (c historyCommands) rememberChoice(ctx context.Context) error {
-	dir, err := c.dir()
+// rescue sees to it, before the history is deleted, that what the person left out and
+// chose is in hep's own files. unkept and unbound are why those can't be read.
+func (c historyCommands) rescue(
+	ctx context.Context, dir string, kept *historyKept, bound *historyBound, unkept, unbound error,
+) error {
+	path, err := c.configPath()
 	if err != nil {
 		return err
 	}
 
-	path := dir + historyBoundFile
-
-	bound := &historyBound{}
-	if readHistoryFile(path, bound) == nil && bound.Config != "" {
-		return nil
-	}
-
-	if bound.Config, err = c.configPath(); err != nil {
+	_, usual, err := c.usual()
+	if err != nil {
 		return err
 	}
 
-	bound.Unknown = c.choice(ctx, bound) != nil
+	found, err := history.Exists(dir)
+	if err != nil {
+		return err
+	}
 
-	return writeHistoryFile(path, bound)
+	var before *history.Before
+	if found {
+		before, err = c.look(ctx, dir)
+	}
+
+	switch {
+	case !found:
+		kept.Lost = kept.Lost || unkept != nil // Nobody knows it any more.
+	case err == nil:
+		kept.add(before.Projects, before.LeftSessions)
+		kept.Lost = false
+	case bound.Config != "" && unkept == nil && !kept.Lost:
+		// They have it.
+	case errors.Is(err, credentials.ErrUnavailable), history.Busy(err), path != usual:
+		// The key may be there for another command: deleting now would lose it all.
+		kept.Off, kept.Lost = true, true
+
+		return errors.Join(
+			exit.With(exit.Blocked, fmt.Errorf("hep history is off, but not deleted: only the history knows "+
+				"what you left out, and it can't be read now: %w; run `hep history off` again once it can", heldHistory(err))),
+			c.keep(kept),
+		)
+	default:
+		kept.Lost = true
+	}
+
+	if bound.Config != "" || !found && unbound == nil {
+		return nil
+	}
+
+	return c.bind(dir, path, before, bound)
 }
 
 // limit leaves the profiles to read: those named in history.yaml, else the one
@@ -360,6 +459,12 @@ func (p *historyPolicy) limit(named []string, bound *historyBound) error {
 		return errors.New(
 			"hep could not tell which omp profile you chose with `hep history setup`, and that one only " +
 				"is to be read; name it under profiles, or write [all]",
+		)
+	case named == nil && bound.Profile != "" && len(p.sources.List) > 0 && !p.find(bound.Profile):
+		return fmt.Errorf(
+			"the profile %s, which you chose with `hep history setup`, is not there any more; name those to "+
+				"read under profiles, or write [all]",
+			terminalText(bound.Profile),
 		)
 	case named == nil && bound.Profile != "":
 		named, p.chosen = []string{bound.Profile}, bound.Profile
@@ -444,6 +549,18 @@ func (c historyCommands) bound(path string) (*historyBound, error) {
 
 	if err = readHistoryFile(dir+historyBoundFile, bound); err != nil {
 		return nil, err
+	}
+
+	if kept.Lost {
+		return nil, errHistoryLost
+	}
+
+	// Someone deleted the history, and what was left out with it.
+	if bound.Config != "" {
+		_, keptErr := os.Lstat(dir + historyKeptFile)
+		if found, err := history.Exists(dir); err != nil || !found && errors.Is(keptErr, fs.ErrNotExist) {
+			return nil, errors.Join(err, errHistoryLost)
+		}
 	}
 
 	if bound.Config != "" && bound.Config != path {

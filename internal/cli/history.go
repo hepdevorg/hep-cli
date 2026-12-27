@@ -44,6 +44,8 @@ type HistoryHooks struct {
 	Here bool
 	// Idle replaces historyIdle.
 	Idle time.Duration
+	// Patience replaces historyPatience.
+	Patience time.Duration
 	// Prepared hears of each batch of vectors a command stored.
 	Prepared func(done, all int)
 }
@@ -88,6 +90,12 @@ func historyCommand(env *Env) *cobra.Command {
 		c.background(),
 	)
 
+	for _, cmd := range group.Commands() {
+		if run := cmd.RunE; run != nil {
+			cmd.RunE = func(cmd *cobra.Command, args []string) error { return heldHistory(run(cmd, args)) }
+		}
+	}
+
 	return group
 }
 
@@ -103,6 +111,10 @@ func (c historyCommands) hooks() HistoryHooks {
 
 	if hooks.Wait == 0 {
 		hooks.Wait = historyWait
+	}
+
+	if hooks.Patience == 0 {
+		hooks.Patience = historyPatience
 	}
 
 	if hooks.Idle == 0 {
@@ -857,7 +869,7 @@ func (c historyCommands) runForget(cmd *cobra.Command, session, directory string
 		there = append(there, found...)
 	}
 
-	run, err := c.open(cmd.Context(), policy)
+	run, err := c.open(cmd.Context(), policy, history.Patience)
 	if errors.Is(err, history.ErrNone) {
 		return c.leaveOutEarly(cmd, left, there, visible, yes)
 	}
@@ -924,13 +936,13 @@ var errHistoryNoSession = exit.New(
 // quietly runs what must not have the background process beside it: that one
 // ends first, with all it has in memory, and none starts until do returns. What it
 // had not read yet the next search goes on with.
-func (c historyCommands) quietly(do func(*daemon.Lock) error) (err error) {
+func (c historyCommands) quietly(ctx context.Context, do func(*daemon.Lock) error) (err error) {
 	place, err := c.place()
 	if err != nil {
 		return err
 	}
 
-	lock, _, err := place.TakeOver(c.stopCall)
+	lock, _, err := place.TakeOver(ctx, c.stopCall)
 	if err != nil {
 		return err
 	}
@@ -948,7 +960,19 @@ func (c historyCommands) forgetNow(
 		purging error
 	)
 
-	err := c.quietly(func(*daemon.Lock) (err error) {
+	err := c.quietly(cmd.Context(), func(*daemon.Lock) (err error) {
+		// Beside the history first: what is there is never forgotten by mistake.
+		kept, err := c.kept()
+		if err != nil {
+			return err
+		}
+
+		kept.add(left.Projects, left.Sessions)
+
+		if err = c.keep(kept); err != nil {
+			return err
+		}
+
 		if done, err = run.Forget(left, there); err == nil {
 			purging = run.Purge()
 		}
@@ -1049,17 +1073,7 @@ func (c historyCommands) leaveOutEarly(
 		return errHistoryOff
 	}
 
-	for _, name := range left.Projects {
-		if !slices.Contains(kept.Projects, name) {
-			kept.Projects = append(kept.Projects, name)
-		}
-	}
-
-	for _, id := range left.Sessions {
-		if !slices.Contains(kept.Sessions, id) {
-			kept.Sessions = append(kept.Sessions, id)
-		}
-	}
+	kept.add(left.Projects, left.Sessions)
 
 	if err = c.keep(kept); err != nil {
 		return err

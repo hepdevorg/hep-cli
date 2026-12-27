@@ -253,7 +253,7 @@ func (r *historyResident) read(n int64) {
 func (r *historyResident) cycle(ctx context.Context, policy *historyPolicy, n int64) (err error) {
 	r.used.Store(true)
 
-	run, err := r.c.open(ctx, policy)
+	run, err := r.c.open(ctx, policy, history.Patience)
 	if err != nil {
 		return err
 	}
@@ -379,7 +379,7 @@ func (r *historyResident) fetchNow() (err error) {
 		return err
 	}
 
-	run, err := r.c.open(r.ctx, policy)
+	run, err := r.c.open(r.ctx, policy, history.Patience)
 	if err != nil {
 		return err
 	}

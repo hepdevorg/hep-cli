@@ -40,6 +40,12 @@ type historyProgram struct {
 	Wrong bool `json:"wrong"`
 	// Idle is how long the background process keeps what it has, in milliseconds.
 	Idle int `json:"idle"`
+	// Patience is how long a command waits for the background process, in
+	// milliseconds beside Wait.
+	Patience int `json:"patience"`
+	// Hang is the lock of the database that the background process takes on SIGUSR1,
+	// before it stops itself.
+	Hang string `json:"hang"`
 	// Version is the release it says it is.
 	Version string `json:"version"`
 	// Folding is a directory on a disk that ignores case.
@@ -76,10 +82,25 @@ func runHistoryProgram(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
 
+	if len(args) > 1 && args[1] == "background" {
+		hang := make(chan os.Signal, 1)
+		signal.Notify(hang, syscall.SIGUSR1)
+
+		go func() {
+			<-hang
+			hangHolding(home)
+		}()
+	}
+
 	hooks := &cli.HistoryHooks{
-		Model: tinyModelIn(program.Data), Plain: program.Plain, Wait: time.Duration(program.Wait) * time.Millisecond,
-		Idle: time.Duration(program.Idle) * time.Millisecond,
-		HTTP: &http.Client{Transport: todoRoundTripFunc(program.network)},
+		Model: tinyModelIn(program.Data),
+		Plain: program.Plain,
+		Wait:  time.Duration(program.Wait) * time.Millisecond,
+		Idle: time.Duration(
+			program.Idle,
+		) * time.Millisecond,
+		Patience: time.Duration(program.Patience) * time.Millisecond,
+		HTTP:     &http.Client{Transport: todoRoundTripFunc(program.network)},
 	}
 	if program.Folding != "" {
 		hooks.Disk = foldingDisk{program.Folding, true}
@@ -139,7 +160,10 @@ func newMachine(t *testing.T) *machine {
 		t.Fatal(err)
 	}
 
-	m := &machine{chat: newChat(t), program: historyProgram{Data: data, Plain: true, Wait: 20000, Version: "v1.0.0"}}
+	m := &machine{
+		chat:    newChat(t),
+		program: historyProgram{Data: data, Plain: true, Wait: 20000, Patience: 15000, Version: "v1.0.0"},
+	}
 	m.plain = true
 	m.save()
 

@@ -121,16 +121,18 @@ question.
 | Your last logout | Where systemd ends what a person leaves (`loginctl show-user -p Linger` says `Linger=no`, or `KillUserProcesses=yes`). The next search starts it again |
 | A newer `hep` | Replaces it at its next search. An older `hep` leaves the newer process alone and does the work itself, with a note |
 
-When it can't start or doesn't answer, or runs in another container that shares your home directory, the command does the work itself and says so once. It then downloads nothing. Only while
-that process holds the database so that nobody can read it, the command exits with 6 (`blocked`) and names
-`hep history shutdown`.
+When it can't start, or runs in another container that shares your home directory, the command does the work itself and
+says so once. It then downloads nothing. When the process hangs, a search waits 8 seconds for it at most, and
+6 more for its own answer from what is stored. If the process holds the database so that nobody can read it, the command
+exits with 6 (`blocked`). `hep history shutdown` ends a process that hangs.
 macOS is untested: hep's checks run on Linux.
 
 Idle, it waits for a call; once an hour it looks whether its files are still its own, and ends if not. 30 seconds after its last work it starts itself anew in the same
 process, which gives back the model and all text it had in memory: about 14 MB stay, against 260 MB while it searches. `hep history status` shows its PID, since when it
 runs, its memory and what it does; `--json` has the same under `background`.
 
-Its files are in `~/.local/state/hep` (or under `$XDG_STATE_HOME`), readable only by you:
+Its files are in `~/.local/state/hep` (or under the `$XDG_STATE_HOME` of the first command; later ones look there, whatever
+they have), readable only by you:
 
 - `history.pid`: PID, socket and start time. It is information: a lock on it, which ends with the process, says whether
   it runs, and hep never signals a process that doesn't hold it.
@@ -232,15 +234,17 @@ it.
 
 `hep history off` ends the background process and deletes the key, the file, the search model and the log; `--yes` skips
 the question. If the credential store is locked, the file and the model go and `off` exits with 6 (`blocked`): run it
-again to delete the key.
+again to delete the key. In a command with other directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`) than the
+history's, `off` changes nothing and exits with 6.
 
 It stays off: no search turns it on again. A person does, with `hep history on` at a terminal, which asks and
 takes no `--yes`: an agent's own shell can't. The other way around hep can't tell: when your own variables name other
 directories and a command lacks them, it starts a history in the usual ones. (A program that drives your terminal still could answer for you, as with
-[`hep brain dream-run`](brain.md#runs-on-your-own-connection).) What you left out with `forget` is kept for that in
-`history-off.json` beside the history's directory, and stays left out. `history-settings.json` there keeps which
+[`hep brain dream-run`](brain.md#runs-on-your-own-connection).) What you left out with `forget` is
+in `history-left-out.json` beside the history's directory from the start, and stays left out. When that is lost, or can't
+be read, hep reads nothing until you run `hep history on`, which says so and asks. `history-settings.json` there keeps which
 `history.yaml` the history goes by, the profile you chose with `hep history setup`, and the projects that hep has
-found. `history.lock` is empty.
+found, and where the background process keeps its files. `history.lock` is empty.
 
 `hep history status` says whether it is on, what it holds and where, and what is left out.
 

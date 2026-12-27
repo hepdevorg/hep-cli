@@ -50,7 +50,9 @@ type historyRun struct {
 }
 
 // open opens the history as policy has it.
-func (c historyCommands) open(ctx context.Context, policy *historyPolicy) (*historyRun, error) {
+func (c historyCommands) open(
+	ctx context.Context, policy *historyPolicy, patience time.Duration,
+) (*historyRun, error) {
 	dir, err := c.dir()
 	if err != nil {
 		return nil, err
@@ -69,7 +71,7 @@ func (c historyCommands) open(ctx context.Context, policy *historyPolicy) (*hist
 		}
 	}
 
-	store, err := history.Open(ctx, dir, key)
+	store, err := history.Open(ctx, dir, key, patience)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +96,7 @@ func (c historyCommands) open(ctx context.Context, policy *historyPolicy) (*hist
 }
 
 // begin makes the empty history on the first use, with a key of its own and
-// what was left out before it was off.
+// what was left out before.
 func (c historyCommands) begin(ctx context.Context) error {
 	dir, err := c.dir()
 	if err != nil {
@@ -105,7 +107,12 @@ func (c historyCommands) begin(ctx context.Context) error {
 		return err
 	}
 
-	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", 5*time.Second)
+	path, err := c.configPath()
+	if err != nil {
+		return err
+	}
+
+	unlock, err := gateway.LockFile(dir+historyLockFile, "starting hep history", history.Patience)
 	if err != nil {
 		return err
 	}
@@ -113,13 +120,30 @@ func (c historyCommands) begin(ctx context.Context) error {
 
 	// Under the lock: another command's key must never be replaced, and a
 	// person can have turned it off meanwhile.
-	kept, err := c.kept()
-	if err == nil && kept.Off {
-		err = errHistoryOff
+	bound, err := c.bound(path)
+	if err != nil {
+		return err
 	}
 
-	if found, e := history.Exists(dir); err != nil || e != nil || found {
-		return errors.Join(err, e)
+	if found, err := history.Exists(dir); err != nil || found {
+		return err
+	}
+
+	kept, err := c.kept()
+	if err != nil {
+		return err
+	}
+
+	// From the first moment there is a file of what is left out, and the history
+	// goes by this command's history.yaml.
+	if err = c.keep(kept); err != nil {
+		return err
+	}
+
+	if bound.Config == "" {
+		if err = c.bind(dir, path, &history.Before{}, bound); err != nil {
+			return err
+		}
 	}
 
 	var key []byte
@@ -149,12 +173,9 @@ func (c historyCommands) begin(ctx context.Context) error {
 		return err
 	}
 
-	// From the first moment it goes by this command's history.yaml.
-	if _, err = c.policy(ctx); err != nil {
-		return err
-	}
+	_, err = c.policy(ctx) // It notes the projects of history.yaml.
 
-	return c.keep(&historyKept{})
+	return err
 }
 
 // answer answers ask here, in this process. In the background process, resident
@@ -163,8 +184,8 @@ func (c historyCommands) answer(
 	ctx context.Context, ask *historyAsk, resident *historyResident,
 ) (answer *historyAnswer, err error) {
 	defer func() {
-		if history.Busy(err) {
-			answer, err = nil, errHistoryBusy
+		if err = heldHistory(err); err != nil {
+			answer = nil
 		}
 	}()
 
@@ -182,7 +203,7 @@ func (c historyCommands) answer(
 		}
 	}
 
-	run, err := c.open(ctx, policy)
+	run, err := c.open(ctx, policy, history.AnswerPatience)
 	if errors.Is(err, history.ErrNone) && refused != nil {
 		return nil, refused
 	}
@@ -193,7 +214,7 @@ func (c historyCommands) answer(
 		}
 
 		if err = c.begin(ctx); err == nil {
-			run, err = c.open(ctx, policy)
+			run, err = c.open(ctx, policy, history.AnswerPatience)
 		}
 	}
 
@@ -258,6 +279,15 @@ var errHistoryBusy = exit.New(
 	"another hep holds the history and does not go on, so nothing can be read; try "+
 		"again, or end the background process with `hep history shutdown`",
 )
+
+// heldHistory says that instead of what SQLite says.
+func heldHistory(err error) error {
+	if history.Busy(err) {
+		return errHistoryBusy
+	}
+
+	return err
+}
 
 var errHistoryEmpty = exit.New(
 	exit.NotFound,

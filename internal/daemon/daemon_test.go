@@ -14,7 +14,7 @@ import (
 func TestSettleWaitsForAStart(t *testing.T) {
 	place := daemon.Place{Dir: filepath.Join(t.TempDir(), "state"), Name: "test"}
 
-	if err := place.Settle(time.Minute); err != nil {
+	if err := place.Settle(t.Context(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 
@@ -22,14 +22,14 @@ func TestSettleWaitsForAStart(t *testing.T) {
 		t.Fatalf("it made the directory: %v", err)
 	}
 
-	leave, err := place.Gate(time.Second) // as a command that starts one
+	leave, err := place.Gate(t.Context(), time.Second) // as a command that starts one
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	settled := make(chan error, 1)
 
-	go func() { settled <- place.Settle(time.Minute) }()
+	go func() { settled <- place.Settle(t.Context(), time.Minute) }()
 
 	select {
 	case err = <-settled:
