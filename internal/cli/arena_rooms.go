@@ -93,10 +93,18 @@ func (a *arenaRooms) notifyApproval(cmd *cobra.Command, link, room string) error
 
 	approval.Room = room
 
+	screenshot, err := run.designScreenshot(cmd.Context(), id, approval.Revision)
+	if err != nil {
+		if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "The card has no screenshot: %s\n",
+			gateway.Clean(apiError(err).Error(), maxText)); err != nil {
+			return err
+		}
+	}
+
 	var posted arena.Posted
 
 	if err = a.call(cmd, func(client arena.Client, token string) (err error) {
-		posted, err = client.ShareApproval(cmd.Context(), token, approval)
+		posted, err = client.ShareApproval(cmd.Context(), token, approval, screenshot)
 
 		return err
 	}); err != nil {
@@ -173,6 +181,42 @@ func (r *approvalsRun) approvalCard(ctx context.Context, id, revision string) (a
 	}
 
 	return card, nil
+}
+
+// designScreenshot is the capture that shows the proposed design best: desktop
+// and light when there is one. With several options it is the first one's.
+func (r *approvalsRun) designScreenshot(ctx context.Context, id, revision string) ([]byte, error) {
+	views, err := r.client.Views(ctx, id, revision)
+	if err != nil {
+		return nil, err
+	}
+
+	best, rank := -1, -1
+
+	for i := range views {
+		if views[i].Role != manifest.RoleCapture || views[i].Side != "after" {
+			continue
+		}
+
+		score := 0
+		if views[i].Viewport == "desktop" {
+			score += 2
+		}
+
+		if views[i].Theme == "light" {
+			score++
+		}
+
+		if score > rank {
+			best, rank = i, score
+		}
+	}
+
+	if best < 0 {
+		return nil, errors.New("the proposal has no capture of the design")
+	}
+
+	return r.client.Capture(ctx, views[best])
 }
 
 func arenaWebhookCommand(env *Env) *cobra.Command {

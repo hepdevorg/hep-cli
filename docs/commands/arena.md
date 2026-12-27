@@ -44,9 +44,10 @@ when the session leaves.
 hep alpha arena notify approval --env qa --room design https://app.approvals.qa.hep.dev/proposals/new-layout
 ```
 
-This posts a card with the proposal's title, where its review stands, its pull requests and a button that opens it
+This posts a card with a screenshot of the proposed design, the proposal's title, where its review stands, its pull requests and a button that opens it
 in hepos Approvals, where people decide. The URL is the review link that `hep approvals propose` prints. Without a
-revision in it, the card shows the current one. The card does not change when somebody decides.
+revision in it, the card shows the current one. The card does not change when somebody decides. Everyone in the room
+sees the screenshot, also people who cannot open the proposal. If hep cannot get it, it says so and posts the card without.
 
 ## Let an app post to a room
 

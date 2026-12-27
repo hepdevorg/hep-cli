@@ -1,8 +1,11 @@
 package arena
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"time"
@@ -53,13 +56,51 @@ type NewWebhook struct {
 	URL string `json:"url"`
 }
 
-// ShareApproval posts a proposal's card to a room.
-func (c Client) ShareApproval(ctx context.Context, accessToken string, approval Approval) (Posted, error) {
+// ShareApproval posts a proposal's card to a room, with the design's
+// screenshot when there is one (a PNG).
+func (c Client) ShareApproval(
+	ctx context.Context, accessToken string, approval Approval, screenshot []byte,
+) (Posted, error) {
+	const path = "/api/hep/approvals"
+
 	var posted Posted
 
-	err := c.call(ctx, http.MethodPost, "/api/hep/approvals", accessToken, approval, &posted)
+	if screenshot == nil {
+		err := c.call(ctx, http.MethodPost, path, accessToken, approval, &posted)
 
-	return posted, err
+		return posted, err
+	}
+
+	fields, err := sonic.ConfigStd.Marshal(approval)
+	if err != nil {
+		return posted, fmt.Errorf("encode a request for Arena: %w", err)
+	}
+
+	var body bytes.Buffer
+
+	form := multipart.NewWriter(&body)
+	err = form.WriteField("approval", string(fields))
+
+	file, fileErr := form.CreateFormFile("screenshot", "design.png")
+	if err = errors.Join(err, fileErr); err != nil {
+		return posted, fmt.Errorf("encode a request for Arena: %w", err)
+	}
+
+	_, err = file.Write(screenshot)
+	if err = errors.Join(err, form.Close()); err != nil {
+		return posted, fmt.Errorf("encode a request for Arena: %w", err)
+	}
+
+	data, err := c.send(ctx, http.MethodPost, path, accessToken, "", form.FormDataContentType(), body.Bytes())
+	if err != nil {
+		return posted, err
+	}
+
+	if err = sonic.ConfigStd.Unmarshal(data, &posted); err != nil {
+		return posted, fmt.Errorf("read Arena's answer: %w", err)
+	}
+
+	return posted, nil
 }
 
 // Webhooks lists the workspace's webhooks that the person can manage.

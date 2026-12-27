@@ -11,6 +11,7 @@ import (
 
 const (
 	arenaHost    = "app.arena.qa.hep.dev"
+	captureHost  = "content.qa.hepvw.com"
 	arenaAccess  = "fixture-arena-access" + fixtureWorkspaceClaims
 	reviewOrigin = "https://app.approvals.qa.hep.dev"
 )
@@ -21,11 +22,21 @@ type arenaFixture struct {
 
 	answer string
 	status int
+	// capture answers downloads of evidence, at any URL that is a credential.
+	capture func(*http.Request) *http.Response
 	// calls are the requests Arena got: method, path and body.
 	calls []string
 }
 
 func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == captureHost && f.capture != nil {
+		if r.Header.Get("Authorization") != "" {
+			f.t.Error("a credential went to the evidence host")
+		}
+
+		return f.capture(r), nil
+	}
+
 	if r.URL.Host == arenaHost {
 		if r.Header.Get("Authorization") != "Bearer "+arenaAccess {
 			f.t.Error("Arena was not called with its own token")
@@ -104,6 +115,71 @@ func TestArenaNotifyApprovalSharesWhatTheReviewSays(t *testing.T) {
 			if !strings.Contains(f.calls[0], want) {
 				t.Errorf("Arena was not told %s: %s", want, f.calls[0])
 			}
+		}
+	}
+}
+
+func TestArenaNotifyApprovalSendsTheScreenshot(t *testing.T) {
+	t.Parallel()
+
+	const png = "\x89PNG\r\n\x1a\nfixture-pixels"
+
+	revision := strings.Repeat("a", 64)
+	link := reviewOrigin + "/proposals/new-layout/revisions/" + revision
+	view := func(side, viewport, theme string) string {
+		return `{"role":"capture","side":"` + side + `","viewport":"` + viewport + `","theme":"` + theme +
+			`","url":"https://` + captureHost + `/` + side + `-` + viewport + `-` + theme + `"}`
+	}
+	views := `{"urls":[` + strings.Join([]string{
+		view("before", "desktop", "light"),
+		view("after", "mobile", "light"),
+		view("after", "desktop", "dark"),
+		view(
+			"after",
+			"desktop",
+			"light",
+		),
+		`{"role":"mockup","side":"after","url":"https://` + captureHost + `/mockup"}`,
+	}, ",") + `]}`
+
+	f := newArenaFixture(t)
+	f.answer = `{"room":"all","url":"https://` + arenaHost + `/s/w/channel/1"}`
+	f.api = func(r *http.Request) *http.Response {
+		if strings.HasSuffix(r.URL.Path, "/view-urls") {
+			return approvalsAuthReply(http.StatusOK, views)
+		}
+
+		return approvalsAuthReply(http.StatusOK, `{"title":"New layout","verdict":"pending"}`)
+	}
+	f.capture = func(r *http.Request) *http.Response {
+		if r.URL.Path != "/after-desktop-light" {
+			t.Errorf("downloaded %s", r.URL.Path)
+		}
+
+		return approvalsAuthReply(http.StatusOK, png)
+	}
+
+	output := f.run(exit.OK, "alpha", "arena", "notify", "approval", link)
+	if len(f.calls) != 1 || !strings.Contains(f.calls[0], png) ||
+		!strings.Contains(f.calls[0], `"title":"New layout"`) ||
+		strings.Contains(output, "no screenshot") {
+		t.Fatalf("the design did not reach the room: %s %q", output, f.calls)
+	}
+
+	// A card without its picture is better than no card, and hep says so.
+	for name, broken := range map[string]func(*http.Request) *http.Response{
+		"an expired URL": func(*http.Request) *http.Response { return approvalsAuthReply(http.StatusNotFound, "gone") },
+		"a page":         func(*http.Request) *http.Response { return approvalsAuthReply(http.StatusOK, "<html>") },
+	} {
+		f.calls, f.capture = nil, broken
+
+		output = f.run(exit.OK, "alpha", "arena", "notify", "approval", link)
+		if len(f.calls) != 1 || strings.Contains(f.calls[0], "form-data") {
+			t.Errorf("%s: posted %q", name, f.calls)
+		}
+
+		if strings.Contains(output, captureHost) {
+			t.Errorf("%s: the capture's URL, a credential, was printed", name)
 		}
 	}
 }
