@@ -25,7 +25,7 @@ func (f *extrasFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&f.metadata, "metadata", nil,
 		"Attach your own reference as KEY=VALUE; repeat it per key (KEY= removes one; no secrets)")
 	cmd.Flags().StringVar(&f.webhook, "webhook", "",
-		"Call this public https URL when the proposal is approved or rejected (empty removes it)")
+		"Call this public https URL when the proposal is approved or rejected or changes are requested (empty removes it)")
 }
 
 // parse answers what the flags change; what was not given stays.
@@ -68,7 +68,7 @@ func approvalsUpdateCommand(env *Env, envName *string) *cobra.Command {
 		Short: "Change an open proposal's metadata or webhook without a new revision",
 		Long: "Change what is attached to an open proposal. It needs no new capture, and an approval stands. " +
 			"Metadata is your own references, such as a build or a ticket; everyone who can read the proposal " +
-			"reads it. The webhook is called once the proposal is approved and when it is rejected; " +
+			"reads it. The webhook is called when the proposal is approved or rejected and when changes are requested; " +
 			"`hep approvals status` shows how the last call went.",
 		Example: "  hep approvals update checkout --metadata build=812 --webhook https://ci.example.com/hooks/hep\n" +
 			"  hep approvals update checkout --metadata build= --webhook ''",

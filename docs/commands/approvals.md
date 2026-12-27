@@ -161,8 +161,9 @@ or alias exactly as given (hepos Approvals resolves it); without it the assignme
 names no project is refused (exit 2) with the workspace's projects listed.
 
 `--metadata KEY=VALUE` attaches your own references to the proposal, and `--webhook URL` a public
-https URL that hepos Approvals calls once the proposal is approved and when it is rejected. Both are
-optional and not evidence: change them later with `update`, without a new capture. `KEY=` removes a
+https URL that hepos Approvals calls when the proposal is approved or rejected and when changes are
+requested. The call carries the decision, the comments and signed URLs of the before and after
+pictures. Both are optional and not evidence: change them later with `update`, without a new capture. `KEY=` removes a
 key and `--webhook ''` the webhook. `status` shows them, with only the URL's origin, and how the last
 call went. Never put a secret in metadata: everyone who can read the proposal reads it. How to
 check a call is in the hepos Approvals README, "Metadata and webhooks".
