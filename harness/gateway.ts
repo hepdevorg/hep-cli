@@ -94,6 +94,8 @@ export type ModelFacts = {
   readonly anthropic?: true;
   /** Set when the Gateway takes harness_context in a request for the model, and removes it. */
   readonly harnessContext?: true;
+  /** The models that may serve a Virtual Model's requests: a request must suit them all. */
+  readonly servingModels?: readonly string[];
 };
 
 /** One harness model: a slug or a row in no slug (owner decision D6). */
@@ -208,7 +210,7 @@ const tokenBodyLimit = 64 << 10;
 const modelBodyLimit = 8 << 20;
 // What modelFacts reads from a listing. Raise it when it reads more, so that a
 // list a harness saved through an older hep is fetched again after an upgrade.
-const listVersion = 3;
+const listVersion = 4;
 const listMaxAgeMs = 7_200_000;
 const listRetryMs = 300_000;
 /** Why a list a harness stopped waiting for is not current. */
@@ -558,6 +560,7 @@ function modelCost(pricing: unknown): ModelCost | undefined {
 export function modelFacts(entry: Record<string, unknown>): ModelFacts {
   const output = entry.max_output_tokens;
   const cost = modelCost(entry.pricing);
+  const serving = strings(entry.serving_models);
 
   return {
     ...(Array.isArray(entry.input_modalities) ? { images: entry.input_modalities.includes("image") } : {}),
@@ -567,6 +570,7 @@ export function modelFacts(entry: Record<string, unknown>): ModelFacts {
     ...(cost ? { cost } : {}),
     ...(anthropicOnly(entry) ? { anthropic: true } : {}),
     ...(entry.harness_context === true ? { harnessContext: true } : {}),
+    ...(serving.length > 0 ? { servingModels: serving } : {}),
   };
 }
 
@@ -719,8 +723,19 @@ export function listOwner(accessToken: string): string {
 
 /** The model of a session and the same model in the current list, compared by what a listing says about it. */
 export function sameFacts(used: SessionModel, listed: SessionModel): boolean {
-  const facts = ({ cost, maxTokens, input, reasoning, thinking }: SessionModel) =>
-    JSON.stringify([cost, maxTokens, input, reasoning, thinking]);
+  const facts = ({ cost, maxTokens, input, reasoning, thinking, compat }: SessionModel) => {
+    const refuses = (key: string) => isRecord(compat) && compat[key] === false;
+
+    return JSON.stringify([
+      cost,
+      maxTokens,
+      input,
+      reasoning,
+      thinking,
+      refuses("supportsForcedToolChoice"),
+      refuses("supportsSamplingParams"),
+    ]);
+  };
 
   return facts(used) === facts(listed);
 }
@@ -732,6 +747,7 @@ type SessionModel = {
   readonly input: unknown;
   readonly reasoning?: unknown;
   readonly thinking?: unknown;
+  readonly compat?: unknown;
 };
 
 // The output limit of a model whose own the gateway does not list.

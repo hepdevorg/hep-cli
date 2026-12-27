@@ -28,8 +28,31 @@ import {
 // one setting the extension reads, and reads it from the settings it is given.
 let settingsMoved = false;
 
+// Node cannot load omp's model rules from its package either. These are omp
+// 19.8.14's answers for the models behind Anthropic Coding and for two others.
+let rulesMoved = false;
+const ompRules = `
+const rules = [
+  [/claude-(opus|sonnet)-5.6/, false, false, { requiresEffort: true, prefixBinding: true, supportsDisplay: true }],
+  [/claude-(opus|sonnet)-5.5/, false, false, { prefixBinding: true, supportsDisplay: true }],
+  [/claude-haiku-5.5/, true, false, { prefixBinding: true, supportsDisplay: true }],
+  [/kimi/, true, true, { requiresEffort: true }],
+];
+export const buildModel = (spec) => {
+  if (spec.id === "unreadable") throw new Error("cannot build");
+  const [, supportsForcedToolChoice, supportsSamplingParams, thinking] = rules.find(([id]) => id.test(spec.id)) ?? [0, true, true, {}];
+
+  return { ...spec, compat: { ...spec.compat, supportsForcedToolChoice, supportsSamplingParams }, thinking: { ...spec.thinking, ...thinking } };
+};`;
+
 registerHooks({
   resolve: (specifier, context, next) => {
+    if (specifier === "@oh-my-pi/pi-catalog/build") {
+      if (rulesMoved) throw new Error(`Cannot find package '${specifier}'`);
+
+      return { url: `data:text/javascript,${encodeURIComponent(ompRules)}`, shortCircuit: true };
+    }
+
     if (specifier !== "@oh-my-pi/pi-coding-agent/config/registry") return next(specifier, context);
     if (settingsMoved) throw new Error(`Cannot find package '${specifier}'`);
 
@@ -293,6 +316,56 @@ void test("Messages models use the thinking form their Claude version takes", ()
   assert.deepEqual(messages("claude-opus-4.7"), ["anthropic-adaptive", "low,high", undefined]);
   assert.deepEqual(messages("glm-6", ["none", "high"]), ["anthropic-adaptive", "high", { disabledThinking: "disabled" }]);
   assert.deepEqual(messages("claude-opus-5.5", ["none", "high"]), ["anthropic-adaptive", "high", undefined]);
+});
+
+void test("a Virtual Model has every limit of the models that may serve it", async (t) => {
+  const listed = async (id: string, serving?: string[], wire = "anthropic") => {
+    const { fake, config } = setup();
+
+    fake.models = {
+      status: 200,
+      body: { data: [{ id, serving_models: serving, supported_endpoint_types: [wire], supported_reasoning_levels: ["low", "high"] }] },
+    };
+
+    const [model] = defined(await config.fetchDynamicModels?.(token("user_a")));
+
+    return { compat: model.compat, thinking: model.thinking };
+  };
+  const id = "hep/virtual/anthropic-coding";
+  const refused = { supportsForcedToolChoice: false, supportsSamplingParams: false };
+  const adaptive = { mode: "anthropic-adaptive", efforts: ["low", "high"] };
+
+  // The conversation runs on Opus, an agent may run on Haiku: one alias, so the strictest of them.
+  assert.deepEqual(await listed(id, ["anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-6"]), {
+    compat: refused,
+    thinking: { ...adaptive, requiresEffort: true, prefixBinding: true, supportsDisplay: true },
+  });
+  // Haiku alone takes a forced tool, and may think not at all.
+  assert.deepEqual(await listed(id, ["anthropic/claude-haiku-5-5"]), {
+    compat: { supportsSamplingParams: false },
+    thinking: { ...adaptive, prefixBinding: true, supportsDisplay: true },
+  });
+  // What one model lacks is not promised for all.
+  assert.deepEqual(await listed(id, ["anthropic/claude-opus-5-5", "openrouter/moonshotai/kimi-k3.1"]), {
+    compat: refused,
+    thinking: { ...adaptive, requiresEffort: true, prefixBinding: true },
+  });
+
+  // On Chat Completions the levels stay as hep set them.
+  const chat = await listed("hep/virtual/implementation", ["openrouter/anthropic/claude-opus-5.5"], "openai");
+  assert.deepEqual(chat.thinking, { mode: "effort", efforts: ["low", "high"], requiresEffort: true });
+  assert.deepEqual({ ...chat.compat, ...refused }, chat.compat);
+
+  // omp knows a real model by its ID; an older gateway names none; an omp without these rules lists as before.
+  const plain = { compat: undefined, thinking: adaptive };
+  assert.deepEqual(await listed("anthropic/claude-opus-5-6"), plain);
+  assert.deepEqual(await listed(id), plain);
+  assert.deepEqual(await listed(id, ["anthropic/claude-opus-5-6", "unreadable"]), plain);
+  rulesMoved = true;
+  t.after(() => {
+    rulesMoved = false;
+  });
+  assert.deepEqual(await listed(`${id}-2`, ["anthropic/claude-opus-5-6"]), plain);
 });
 
 type Handler = (event: Record<string, unknown>, ctx: ExtensionContext) => unknown;

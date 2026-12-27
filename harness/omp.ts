@@ -6,6 +6,7 @@
 // and refreshes them through refreshToken.
 
 import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@oh-my-pi/pi-coding-agent";
+import type { buildModel } from "@oh-my-pi/pi-catalog/build";
 
 import {
   agentCacheTokens,
@@ -145,10 +146,13 @@ function modelLister(pi: Host, gateway: Gateway, reader: string) {
     await gateway.signedIn(key);
 
     const models = await gateway.models(key, undefined, reader);
+    const rules = await ompRules();
 
     current();
 
-    return models.map(ompModel);
+    return models.map((model) =>
+      withServingLimits(ompModel(model), model.servingModels, rules, { provider, baseUrl: gateway.openaiBaseUrl }),
+    );
   };
 
   return async (apiKey: string | undefined) => {
@@ -419,6 +423,61 @@ export function ompModel(model: GatewayModel): ProviderModelConfig {
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens: outputLimit(model, contextWindow),
+  };
+}
+
+type Rules = typeof buildModel;
+
+/** What omp itself knows about models. Undefined in an omp that moved it. */
+async function ompRules(): Promise<Rules | undefined> {
+  try {
+    return (await import("@oh-my-pi/pi-catalog/build")).buildModel;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * omp tells from a model's ID what it refuses, such as a forced tool or a
+ * temperature, and then leaves that out. A Virtual Model's ID tells it nothing,
+ * so this asks omp about each model that may serve it and keeps the limits on
+ * forced tools, sampling and thinking. An omp that cannot say lists it as before.
+ */
+export function withServingLimits(
+  config: ProviderModelConfig,
+  serving: readonly string[] | undefined,
+  rules: Rules | undefined,
+  host: { readonly provider: string; readonly baseUrl: string },
+): ProviderModelConfig {
+  if (!serving || !rules) return config;
+
+  const { api = "openai-completions", thinking } = config;
+  let models: ReturnType<Rules>[];
+
+  try {
+    models = serving.map((id) => rules({ ...config, ...host, api, id }));
+  } catch {
+    return config;
+  }
+
+  const refused = (key: "supportsForcedToolChoice" | "supportsSamplingParams") =>
+    models.some((model) => new Map(Object.entries(model.compat ?? {})).get(key) === false) ? { [key]: false } : {};
+  const compat = { ...config.compat, ...refused("supportsForcedToolChoice"), ...refused("supportsSamplingParams") };
+
+  return {
+    ...config,
+    ...(Object.keys(compat).length > 0 ? { compat } : {}),
+    // On Chat Completions reasoningControls has said all of it.
+    ...(thinking && api === "anthropic-messages"
+      ? {
+          thinking: {
+            ...thinking,
+            ...(models.some((model) => model.thinking?.requiresEffort) ? { requiresEffort: true } : {}),
+            ...(models.some((model) => model.thinking?.prefixBinding) ? { prefixBinding: true } : {}),
+            ...(models.every((model) => model.thinking?.supportsDisplay) ? { supportsDisplay: true } : {}),
+          },
+        }
+      : {}),
   };
 }
 
