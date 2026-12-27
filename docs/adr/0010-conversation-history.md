@@ -154,7 +154,7 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
     a profile, so that a scheduled agent doesn't get everything by default. omp's directories are looked for in the
     person's home alone: a variable of an agent's shell never adds a place to read. The history records which
     `history.yaml` it goes by, and a command with another one is refused: such a variable must not get around what is left
-    out either. `off` in the usual data directory also holds for a command that has another.
+    out either. A person's file or history in the usual place is never passed by, not by the first command either.
 
 12. **Other harnesses follow one by one**, each when hep can tell in its transcripts what the person typed from what was
     pasted, injected or printed by a tool. Their profiles are where they keep an account:

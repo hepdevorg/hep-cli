@@ -69,7 +69,9 @@ func (c historyCommands) configPath() (string, error) {
 // and those of its exclude_projects that were once found to be right. A directory
 // can be deleted later, and its conversations with it.
 type historyBound struct {
-	Config   string   `json:"config,omitempty"`
+	Config string `json:"config,omitempty"`
+	// Moved is whether a person said that Config is right.
+	Moved    bool     `json:"config_moved,omitempty"`
 	Projects []string `json:"projects,omitempty"`
 	// Profile is the one that `hep history setup` was told to read, which hep had
 	// until v0.1.39 and which promised to read no other. It counts until
@@ -85,25 +87,26 @@ const (
 	historyLockFile  = ".lock"
 )
 
-// places are the directories whose off and settings count: the history's, and
-// the usual one when a variable of the caller's names another.
-func (c historyCommands) places() ([]string, error) {
-	dir, err := c.dir()
-	if err != nil {
-		return nil, err
-	}
-
+// usual are the history's directory and history.yaml of this home without any
+// variable of the caller's.
+func (c historyCommands) usual() (dir, path string, err error) {
 	home, err := c.env.Source.Home()
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 
-	usual, err := config.Source{"HOME": home}.DataHome()
-	if err != nil {
-		return nil, err
+	plain := c
+	env := *c.env
+	env.Source = config.Source{"HOME": home}
+	plain.env = &env
+
+	if dir, err = plain.dir(); err != nil {
+		return "", "", err
 	}
 
-	return slices.Compact([]string{dir, filepath.Join(usual, "hep", "history")}), nil
+	path, err = plain.configPath()
+
+	return dir, path, err
 }
 
 func (c historyCommands) kept() (*historyKept, error) {
@@ -158,7 +161,14 @@ var (
 	errHistoryOff = exit.New(exit.Blocked,
 		"hep history is off, and no search turns it on; a person does, in a terminal, with `hep history on`")
 	errHistoryOther = exit.New(exit.Blocked, "hep history reads nothing here: this command has another history.yaml "+
-		"(XDG_CONFIG_HOME) than the one the history goes by. If you moved the file, run `hep history on` in your terminal")
+		"(XDG_CONFIG_HOME) than the one the history goes by, or than the one in ~/.config/hep. If you moved the file, run "+
+		"`hep history on` in your terminal")
+	errHistoryElsewhere = exit.New(
+		exit.Blocked,
+		"hep history reads nothing here: this command has another data directory "+
+			"(XDG_DATA_HOME), and there is a history, or what one goes by, in ~/.local/share/hep. If you moved your data, move the "+
+			"history files there too",
+	)
 	errHistoryDisabled = exit.New(exit.Blocked, "hep history is off: history.yaml says enabled: false")
 )
 
@@ -207,8 +217,12 @@ func (c historyCommands) policy(ctx context.Context) (*historyPolicy, error) {
 	fresh.Config = path
 
 	if bound.Config == "" {
-		if err = c.choice(ctx, &fresh); err != nil && settings.Profiles == nil {
-			return nil, errHistoryChoice(err) // The next command tries again.
+		if err = c.choice(ctx, &fresh); err != nil {
+			if settings.Profiles == nil {
+				return nil, errHistoryChoice(err) // The next command tries again.
+			}
+
+			fresh.Unknown = true // should profiles be deleted from the file
 		}
 	}
 
@@ -375,42 +389,55 @@ func (p *historyPolicy) limit(named []string, bound *historyBound) error {
 	return nil
 }
 
-// bound is what the history goes by. It is an error when it is off, or goes by
-// another history.yaml than path: an agent's shell can have other variables than
-// the person's, and must not get around what the person wrote.
+// bound is what the history goes by. An agent's shell can have other variables
+// than the person's, and must not get around what the person wrote or did: it is an
+// error when it is off, when the history goes by another history.yaml than path, or
+// when the person has a history.yaml or a history in the usual place and this
+// command would pass it by.
 func (c historyCommands) bound(path string) (*historyBound, error) {
-	places, err := c.places()
+	dir, err := c.dir()
 	if err != nil {
 		return nil, err
 	}
 
-	var own *historyBound
+	usual, usualPath, err := c.usual()
+	if err != nil {
+		return nil, err
+	}
 
-	for _, dir := range places {
-		kept, bound := &historyKept{}, &historyBound{}
-
-		if err = readHistoryFile(dir+historyKeptFile, kept); err != nil {
-			return nil, err
-		}
-
-		if kept.Off {
-			return nil, errHistoryOff
-		}
-
-		if err = readHistoryFile(dir+historyBoundFile, bound); err != nil {
-			return nil, err
-		}
-
-		if bound.Config != "" && bound.Config != path {
-			return nil, errHistoryOther
-		}
-
-		if own == nil {
-			own = bound
+	if dir != usual {
+		for _, there := range []string{filepath.Join(usual, "history.db"), usual + historyKeptFile, usual + historyBoundFile} {
+			if _, err = os.Lstat(there); !errors.Is(err, fs.ErrNotExist) {
+				return nil, errHistoryElsewhere
+			}
 		}
 	}
 
-	return own, nil
+	kept, bound := &historyKept{}, &historyBound{}
+
+	if err = readHistoryFile(dir+historyKeptFile, kept); err != nil {
+		return nil, err
+	}
+
+	if kept.Off {
+		return nil, errHistoryOff
+	}
+
+	if err = readHistoryFile(dir+historyBoundFile, bound); err != nil {
+		return nil, err
+	}
+
+	if bound.Config != "" && bound.Config != path {
+		return nil, errHistoryOther
+	}
+
+	if path != usualPath && !bound.Moved {
+		if _, err = os.Lstat(usualPath); !errors.Is(err, fs.ErrNotExist) {
+			return nil, errHistoryOther
+		}
+	}
+
+	return bound, nil
 }
 
 // isProject reports whether the directory called names exists, or a conversation

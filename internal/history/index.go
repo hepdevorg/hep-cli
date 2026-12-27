@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -105,7 +106,7 @@ func (s *Store) Read(
 		done    = &Progress{}
 		present = make(map[string]bool, len(sessions))
 		away    = map[string]bool{}
-		unread  = map[string]bool{} // a file there could not be read
+		unread  []string // the names of files that could not be read
 		changed []transcript
 	)
 
@@ -134,7 +135,7 @@ func (s *Store) Read(
 
 			h, err := readHeader(file.path)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				unread[source.ID] = true
+				unread = append(unread, filepath.Base(file.path))
 				done.Unclear++
 			}
 
@@ -168,7 +169,9 @@ func (s *Store) Read(
 
 		if source := from.find(k.source); stays && source != nil {
 			done.Missing = done.Missing || away[k.source]
-			stays = away[k.source] || unread[k.source] || present[k.key()] || archived(source.Sessions, k.path)
+			// omp has a session's ID in the name of its file.
+			stays = away[k.source] || present[k.key()] || archived(source.Sessions, k.path) ||
+				slices.ContainsFunc(unread, func(name string) bool { return strings.Contains(name, k.name) })
 		}
 
 		if stays {

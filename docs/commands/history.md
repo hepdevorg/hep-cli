@@ -62,7 +62,9 @@ mistake doesn't read what you meant to leave out:
 hep can't notice a line that is missing, or a wrong name that also exists.
 
 A history goes by one `history.yaml`: the one its first command had. A command with another `XDG_CONFIG_HOME`, as an agent's
-shell can have, is refused with exit 6. If you moved the file, run `hep history on` in your terminal.
+shell can have, is refused with exit 6, and so is the first one when there is a `~/.config/hep/history.yaml` that it would
+pass by. If you moved the file, run `hep history on` in your terminal. A command with another `XDG_DATA_HOME` is
+refused while `~/.local/share/hep` has a history or what one goes by. If you moved that, move all its `history*` files.
 
 **If you used `hep history setup`** (hep v0.1.37 to v0.1.39): it promised to read the one profile you chose and no other,
 and that stays so. `hep history status` shows it as `Limit`, and the first search after the update says it once. To
@@ -231,8 +233,8 @@ the question. If the credential store is locked, the file and the model go and `
 again to delete the key.
 
 It stays off: no search turns it on again. A person does, with `hep history on` at a terminal, which asks and
-takes no `--yes`: an agent's own shell can't. That also holds for a command with another `XDG_DATA_HOME`, unless
-yours is not the usual one and the command doesn't have it. (A program that drives your terminal still could answer for you, as with
+takes no `--yes`: an agent's own shell can't. The other way around hep can't tell: when your own variables name other
+directories and a command lacks them, it starts a history in the usual ones. (A program that drives your terminal still could answer for you, as with
 [`hep brain dream-run`](brain.md#runs-on-your-own-connection).) What you left out with `forget` is kept for that in
 `history-off.json` beside the history's directory, and stays left out. `history-settings.json` there keeps which
 `history.yaml` the history goes by, the profile you chose with `hep history setup`, and the projects that hep has

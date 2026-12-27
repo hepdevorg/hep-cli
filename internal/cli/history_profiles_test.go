@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -459,6 +460,23 @@ func TestHistoryOfTheFirstVersion(t *testing.T) {
 			t.Errorf("with a profile named a search lists %v", found.entries())
 		}
 	})
+
+	t.Run("a choice that is lost stays unknown", func(t *testing.T) {
+		c := old(t)
+		c.sql("UPDATE setting SET value='/elsewhere/sessions' WHERE name='sessions'")
+		c.configure("profiles: [omp/hep]\n")
+		c.search("kumquat")
+		c.configure("")
+
+		if stdout, stderr, code := c.run(
+			"",
+			"search",
+			"kumquat",
+		); code != 6 ||
+			strings.Contains(c.inside(), "default kumquat") {
+			t.Errorf("without the profile named a search = %q, %q, %d", stdout, stderr, code)
+		}
+	})
 }
 
 // firstVersion puts the database there that hep v0.1.39 made of a profile hep, with
@@ -719,4 +737,59 @@ func TestHistoryLeavesOutBeforeTheFirstSearch(t *testing.T) {
 			t.Errorf("the first search lists %v", got)
 		}
 	})
+}
+
+// Regression: a first search with other variables makes a history of its own, and
+// so gets around what the person has in the usual place.
+func TestHistoryFirstSearchWithOtherVariables(t *testing.T) {
+	for name, text := range map[string]string{"left out": "exclude_projects: [/src/client]\n", "turned off": "enabled: false\n"} {
+		t.Run(name, func(t *testing.T) {
+			c := newChat(t)
+			c.transcript("s1", header("s1", "/src/client"), person("a1", "client kumquat"))
+			c.configure(text)
+
+			c.env = config.Source{"HOME": c.home, "OMPCODE": "1", "XDG_CONFIG_HOME": filepath.Join(c.home, "elsewhere")}
+
+			if stdout, stderr, code := c.run("", "search", "kumquat"); code != 6 || stdout != "" {
+				t.Errorf("the first search = %q, %q, %d", stdout, stderr, code)
+			}
+
+			if _, err := os.Stat(c.dir()); !os.IsNotExist(err) {
+				t.Errorf("it began a history: %v", err)
+			}
+		})
+	}
+
+	// Only what the person left out before is there.
+	c := newChat(t)
+	c.transcript("s1", header("s1", "/src/client"), person("a1", "client kumquat"))
+	c.run("", "forget", "--project", "/src/client", "--yes")
+
+	c.env = config.Source{"HOME": c.home, "OMPCODE": "1", "XDG_DATA_HOME": filepath.Join(c.home, "elsewhere")}
+
+	if stdout, stderr, code := c.run("", "search", "kumquat"); code != 6 || stdout != "" {
+		t.Errorf("a search with other data = %q, %q, %d", stdout, stderr, code)
+	}
+}
+
+// Regression: a file that can't be read keeps deleted conversations searchable.
+func TestHistoryForgetsBesideAnUnreadableFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+
+	c := newChat(t)
+	gone := c.said("default", "session-gone", "a1", "deleted kumquat")
+	c.setup()
+
+	if err := errors.Join(
+		os.Remove(gone),
+		os.Chmod(c.said("default", "session-shut", "a2", "shut kumquat"), 0),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if found := c.search("kumquat"); len(found.Hits) != 0 || found.Refresh.Unclear != 1 {
+		t.Errorf("a search = %+v, %v", found.Refresh, found.entries())
+	}
 }

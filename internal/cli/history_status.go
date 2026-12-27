@@ -489,38 +489,34 @@ func (c historyCommands) remove(dir string, gone bool) error {
 }
 
 // allow undoes `off`, and has the history go by the history.yaml in path.
-func (c historyCommands) allow(path string) error {
-	places, err := c.places()
+func (c historyCommands) allow(ctx context.Context, path string) error {
+	dir, err := c.dir()
 	if err != nil {
 		return err
 	}
 
-	for _, dir := range places {
-		kept, bound := &historyKept{}, &historyBound{}
-
-		if err = errors.Join(
-			readHistoryFile(dir+historyKeptFile, kept),
-			readHistoryFile(dir+historyBoundFile, bound),
-		); err != nil {
-			return err
-		}
-
-		if bound.Config != "" && bound.Config != path {
-			bound.Config = path
-			if err = writeHistoryFile(dir+historyBoundFile, bound); err != nil {
-				return err
-			}
-		}
-
-		if kept.Off {
-			kept.Off = false
-			if err = writeHistoryFile(dir+historyKeptFile, kept); err != nil {
-				return err
-			}
-		}
+	// The choice of a profile counts, whichever file it is.
+	if err = c.rememberChoice(ctx); err != nil {
+		return err
 	}
 
-	return nil
+	kept, bound := &historyKept{}, &historyBound{}
+
+	if err = errors.Join(
+		readHistoryFile(dir+historyKeptFile, kept),
+		readHistoryFile(dir+historyBoundFile, bound),
+	); err != nil {
+		return err
+	}
+
+	bound.Config, bound.Moved = path, true
+	if err = writeHistoryFile(dir+historyBoundFile, bound); err != nil {
+		return err
+	}
+
+	kept.Off = false
+
+	return c.keep(kept)
 }
 
 func (c historyCommands) removeKey(dir string) error {
@@ -562,7 +558,7 @@ func (c historyCommands) on() *cobra.Command {
 					return err
 				}
 
-				if err = c.allow(path); err != nil {
+				if err = c.allow(cmd.Context(), path); err != nil {
 					return err
 				}
 

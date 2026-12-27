@@ -771,33 +771,37 @@ func TestHistoryBackgroundOfAnotherPlace(t *testing.T) {
 	m.transcript("s1", m.messages("s1", 0, 1)...)
 	m.find("kumquat")
 
-	pid := m.pid()
-	other := filepath.Join(m.home, "other")
-	m.extra = []string{"XDG_CONFIG_HOME=" + other}
+	one, other := filepath.Join(m.home, "one"), filepath.Join(m.home, "other")
 
-	if stdout, stderr, code := m.hep(
-		"search",
-		"kumquat",
-	); code != 6 || stdout != "" ||
-		!strings.Contains(stderr, "XDG_CONFIG_HOME") {
-		t.Errorf("a search with another configuration = %q, %q, %d; want it refused", stdout, stderr, code)
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME"} {
+		m.extra = []string{name + "=" + other}
+
+		if stdout, stderr, code := m.hep(
+			"search",
+			"kumquat",
+		); code != 6 || stdout != "" ||
+			!strings.Contains(stderr, name) {
+			t.Errorf("a search with another %s = %q, %q, %d; want it refused", name, stdout, stderr, code)
+		}
 	}
 
+	// Someone with two, and none in the usual place.
+	m.extra = nil
+	m.hep("shutdown")
+
+	if err := os.RemoveAll(filepath.Join(m.home, ".local", "share")); err != nil {
+		t.Fatal(err)
+	}
+
+	m.extra = []string{"XDG_DATA_HOME=" + one}
+	m.hep("search", "kumquat")
+
+	pid := m.pid()
 	m.extra = []string{"XDG_DATA_HOME=" + other}
 
 	if stdout, stderr, code := m.hep("search", "kumquat"); code != 0 || !strings.Contains(stdout, "kumquat number 0") ||
-		strings.Count(stderr, "does the work itself") != 1 || m.pid() != pid {
+		strings.Count(stderr, "does the work itself") != 1 || pid == 0 || m.pid() != pid {
 		t.Errorf("a search in another history = %q, %q, %d", stdout, stderr, code)
-	}
-
-	// Turned off, it is off in another history too.
-	m.extra = nil
-	m.hep("off", "--yes")
-
-	m.extra = []string{"XDG_DATA_HOME=" + other}
-
-	if stdout, _, code := m.hep("search", "kumquat"); code != 6 || stdout != "" {
-		t.Errorf("after off a search in another history = %q, %d", stdout, code)
 	}
 
 	m.extra = nil
