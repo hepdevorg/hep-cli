@@ -15,6 +15,7 @@
 | [hepos Approvals](commands/approvals.md) | Visual change approvals. |
 | [hep flows](commands/flows.md) | Workflows. |
 | [hepos Chat](commands/chat.md) | Channels, the omp Chat extension and device enrollment. [hep chat](commands/chat.md#hep-chat), [Join QA Chat](commands/chat.md#join-qa-chat) |
+| [hepos Arena](commands/arena.md) (alpha) | Bring your agents into chat rooms. |
 | [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
 | [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep key link](commands/account.md#hep-key-link), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
@@ -42,6 +43,7 @@
 | `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
+| `hep alpha arena join [--room NAME] [--name NAME] [--harness omp] [--env qa\|prod] [-- HARNESS_ARGS]` | Start a coding session here that [joins a hepos Arena room](commands/arena.md) as your agent |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |
 | `hep brain proposals list [--action create\|update\|delete]`, `hep brain proposals show ID` | Inspect [mandatory proposals and review history](commands/brain.md#brain-proposals) |
 | `hep brain waiting [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it |

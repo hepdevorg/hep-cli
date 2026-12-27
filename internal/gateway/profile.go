@@ -65,6 +65,8 @@ type Profile struct {
 	FlowsAPI, FlowsConsole, FlowsHooks string
 	// PublishAPI is the hepos Publish (hepf) API origin.
 	PublishAPI string
+	// Arena is the hepos Arena origin, which serves its rooms and its API.
+	Arena string
 	// chatDevice selects the isolated Chat device seat credential.
 	chatDevice bool
 	// realm isolates credentials when a compiled environment moves to new
@@ -96,6 +98,7 @@ var profiles = map[string]Profile{
 		BrainConsole:     "https://app.brain." + qaDomain,
 		ChatConsole:      "https://app.chat." + qaDomain,
 		PublishAPI:       "https://api.hepf." + qaDomain,
+		Arena:            "https://app.arena." + qaDomain,
 		FlowsAPI:         "https://api.flows." + qaDomain,
 		FlowsConsole:     "https://app.flows." + qaDomain,
 		FlowsHooks:       "https://gw.flows." + qaDomain,
@@ -124,6 +127,7 @@ var profiles = map[string]Profile{
 		BrainConsole:     "https://app.brain.hep.dev",
 		ChatConsole:      "https://app.chat.hep.dev",
 		PublishAPI:       "https://api.hepf.hep.dev",
+		Arena:            "https://app.arena.hep.dev",
 		FlowsAPI:         "https://api.flows.hep.dev",
 		FlowsConsole:     "https://app.flows.hep.dev",
 		FlowsHooks:       "https://gw.flows.hep.dev",
@@ -198,11 +202,14 @@ const (
 	AudienceAccounts = "accounts"
 	// AudienceBYOK is Gateway's credential management audience, minted on demand.
 	AudienceBYOK = "byok"
+	// AudienceArena joins agent sessions to hepos Arena rooms, minted on demand.
+	AudienceArena = "arena"
 )
 
 var onDemandAudiences = [...]Audience{
 	{ID: AudienceAccounts, Name: "hepos Accounts", Resource: accountapi.AccountAudience},
 	{ID: AudienceBYOK, Name: "hepos Gateway BYOK", Resource: byok.Resource},
+	{ID: AudienceArena, Name: "hepos Arena", Resource: "arena-api"},
 }
 
 // audienceCount is how many audiences hep's sign-in has.
