@@ -49,6 +49,7 @@ func arenaCommand(env *Env) *cobra.Command {
 	}
 	group.AddCommand(
 		arenaJoinCommand(env), arenaConnectCommand(env), arenaNotifyCommand(env), arenaWebhookCommand(env),
+		arenaDeploymentCommand(env),
 	)
 
 	return group
