@@ -48,7 +48,7 @@ func flowsCommand(env *Env) *cobra.Command {
 	f := flowsCommands{env: env, envName: &envName}
 	group.AddCommand(
 		f.list(), f.get(), f.pull(), f.push(), f.validate(), f.version(), f.test(), f.promote(), f.rollback(),
-		f.run(), f.runs(), f.logs(), f.cancel(), f.triggers(), f.secrets(), f.usage(),
+		f.run(), f.runs(), f.logs(), f.cancel(), f.triggers(), f.budgets(), f.secrets(), f.usage(),
 	)
 
 	return group
@@ -330,9 +330,6 @@ var flowsMessages = map[string]struct {
 	"workflow_paused":          {exit.Blocked, "The workflow is paused."},
 	"run_finished":             {exit.Blocked, "The run has already finished."},
 	"recursion_depth_exceeded": {exit.Blocked, "The run would nest workflows too deeply."},
-	"credential_missing":       {exit.Blocked, "The workflow has no credential; choose one in the console."},
-	"credential_not_allowed":   {exit.Blocked, "The workspace policy no longer allows the workflow's credential."},
-	"budget_exceeded":          {exit.Blocked, "The workspace's token budget is spent."},
 	"draft_invalid":            {exit.Usage, "The draft has errors."},
 	"validation_failed":        {exit.Usage, "The draft has errors."},
 	"unknown_member":           {exit.Usage, "No workspace member has that ID."},

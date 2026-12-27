@@ -87,13 +87,15 @@ type RunStep struct {
 }
 
 // ModelUsage is a hep.llm step attempt's model, tokens, Gateway request IDs
-// and the model credential the policy admitted (nil when not recorded).
+// and the credential source hepos Gateway named for it (workspace: a
+// workspace provider connection, platform: hepos credits, user: a person's
+// own subscription; nil when Gateway named none).
 type ModelUsage struct {
-	Model        *string  `json:"model"`
-	InputTokens  int64    `json:"input_tokens"`
-	OutputTokens int64    `json:"output_tokens"`
-	RequestIDs   []string `json:"request_ids"`
-	Credential   *string  `json:"credential"`
+	Model            *string  `json:"model"`
+	InputTokens      int64    `json:"input_tokens"`
+	OutputTokens     int64    `json:"output_tokens"`
+	RequestIDs       []string `json:"request_ids"`
+	CredentialSource *string  `json:"credential_source"`
 }
 
 // RunWithSteps is a Run with its step journal.

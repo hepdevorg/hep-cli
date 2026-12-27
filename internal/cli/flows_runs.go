@@ -123,6 +123,11 @@ func outcome(run client.Run) string {
 	default:
 		line := "Failed in " + seconds(run.ActiveMs)
 		if run.Error != nil {
+			if run.Error.Code == budgetExceeded && strings.HasPrefix(run.Error.Title, budgetExceeded) {
+				// Flows' title says which budget and how much of it is used.
+				return line + ": " + terminalText(run.Error.Title)
+			}
+
 			line += ": " + terminalText(run.Error.Code)
 			if run.Error.Step != nil && run.Error.Step.Title != "" {
 				line += ", " + terminalText(run.Error.Step.Title)
@@ -133,9 +138,14 @@ func outcome(run client.Run) string {
 	}
 }
 
-func runFailed(run client.Run) error {
-	if run.Status == "succeeded" {
+// runFailed is the error a finished Run of w ends the command with, nil when
+// it succeeded.
+func runFailed(w client.Workflow, run client.Run) error {
+	switch {
+	case run.Status == "succeeded":
 		return nil
+	case budgetFailed(run):
+		return budgetSpent(w)
 	}
 
 	return &apiFailure{code: exit.Failure, problem: "run_" + run.Status, message: "The run " + run.Status + "."}
@@ -169,7 +179,8 @@ type flowsTested struct {
 func (f flowsCommands) test() *cobra.Command {
 	var input string
 
-	cmd := f.command("test ID [VERSION|draft]", "Start a test run and stream its steps (exit 1 if it fails)", 1, 2,
+	cmd := f.command("test ID [VERSION|draft]",
+		"Start a test run and stream its steps (exit 1 if it fails, 6 if a budget is spent)", 1, 2,
 		func(r *flowsRun, args []string) error {
 			ctx := r.cmd.Context()
 
@@ -203,6 +214,10 @@ func (f flowsCommands) test() *cobra.Command {
 				return r.reportProblems(w.Slug, client.DetailsOf(err).Problems, false)
 			}
 
+			if client.IsCode(err, budgetExceeded) {
+				return budgetSpent(w)
+			}
+
 			if err != nil {
 				return err
 			}
@@ -230,7 +245,7 @@ func (f flowsCommands) test() *cobra.Command {
 				return err
 			}
 
-			return runFailed(run.Run)
+			return runFailed(w, run.Run)
 		})
 	cmd.Flags().StringVar(&input, "input", "", "Run input: JSON, @file or @- (stdin)")
 
@@ -263,8 +278,27 @@ func (f flowsCommands) run() *cobra.Command {
 			}
 
 			started, err := r.api.StartRun(ctx, w.ID, in)
+			if client.IsCode(err, budgetExceeded) {
+				return budgetSpent(w)
+			}
+
 			if err != nil {
 				return err
+			}
+
+			if budgetFailed(started) {
+				// A reused dedupe key answered the run it started before.
+				if r.json() {
+					err = printJSON(r.cmd, started)
+				} else {
+					r.print("%s of %s had already finished.\n%s\n", started.ID, versionLabel(started), outcome(started))
+				}
+
+				if err != nil {
+					return err
+				}
+
+				return runFailed(w, started)
 			}
 
 			if !wait {
@@ -297,11 +331,11 @@ func (f flowsCommands) run() *cobra.Command {
 				return err
 			}
 
-			return runFailed(run.Run)
+			return runFailed(w, run.Run)
 		})
 	cmd.Flags().StringVar(&input, "input", "", "Run input: JSON, @file or @- (stdin)")
 	cmd.Flags().StringVar(&dedupe, "dedupe-key", "", "Answer the run this key started within 24 hours instead")
-	cmd.Flags().BoolVar(&wait, "wait", false, "Wait for the run to finish (exit 1 if it fails)")
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait for the run to finish (exit 1 if it fails, 6 if a budget is spent)")
 
 	return cmd
 }
@@ -421,6 +455,10 @@ func (f flowsCommands) logs() *cobra.Command {
 		for _, s := range run.Steps {
 			r.print("%s  %s\n", s.StartedAt.UTC().Format("15:04:05.000"), stepLine(s))
 
+			if s.ModelUsage != nil {
+				r.print("              Paid by: %s\n", paidBy(s.ModelUsage.CredentialSource))
+			}
+
 			if s.Error != nil {
 				r.print("              %s\n", stepError(s.Error))
 			}
@@ -456,6 +494,25 @@ func (f flowsCommands) cancel() *cobra.Command {
 
 			return nil
 		})
+}
+
+// paidBy says who paid for a model step, from the credential source hepos
+// Gateway named: one hep does not know is shown as it is.
+func paidBy(source *string) string {
+	if source == nil || *source == "" {
+		return "not reported"
+	}
+
+	switch *source {
+	case "workspace":
+		return "a workspace provider connection"
+	case "platform":
+		return "hepos credits"
+	case "user":
+		return "a person's own subscription"
+	default:
+		return terminalText(*source)
+	}
 }
 
 // stepError is a step error's title and detail as one line: the title ends
