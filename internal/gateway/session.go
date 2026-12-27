@@ -54,10 +54,9 @@ type Session struct {
 	Workspace string `json:"workspace,omitempty"`
 	// WorkspaceName is the display name of Workspace once a product named it
 	// (RememberWorkspaceName); tokens carry no workspace name.
-	WorkspaceName string             `json:"workspace_name,omitempty"`
-	SessionID     string             `json:"session_id,omitempty"`
-	Version       int                `json:"version"`
-	ChatDevice    *ChatDeviceBinding `json:"chat_device,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	Version       int    `json:"version"`
 	location      credentials.Location
 }
 
@@ -85,15 +84,8 @@ func (s *Session) Who() string {
 }
 
 // SessionName is the credential store name of hep's sign-in for this
-// environment and its hosts (StoreName); the separate Chat device uses its
-// own credential.
-func (p Profile) SessionName() string {
-	if p.chatDevice {
-		return "session-chat-device-" + p.StoreName()
-	}
-
-	return "session-" + p.StoreName()
-}
+// environment and its hosts (StoreName).
+func (p Profile) SessionName() string { return "session-" + p.StoreName() }
 
 // TokenName is the credential store name of the sign-in's cached access
 // token for audience.
@@ -105,17 +97,13 @@ func (p Profile) TokenName(audience Audience) string { return p.SessionName() + 
 func (s *Session) setTokens(tokens tokenResponse, now time.Time) (AccessToken, string) {
 	initial := s.RefreshToken == ""
 	access := AccessToken{
-		Version: sessionVersion, SignIn: s.ID, Token: tokens.AccessToken,
+		Version: humanTokenVersion, SignIn: s.ID, Token: tokens.AccessToken,
 		ExpiresAt: now.Add(time.Duration(tokens.ExpiresIn) * time.Second).UTC(),
 	}
 	s.RefreshedAt = now.UTC()
 
 	if tokens.RefreshToken != "" {
 		s.RefreshToken = tokens.RefreshToken
-	}
-
-	if s.ClientID == HepClient {
-		access.Version = humanTokenVersion
 	}
 
 	claims := decodeClaims(tokens.AccessToken)
@@ -127,7 +115,7 @@ func (s *Session) setTokens(tokens tokenResponse, now time.Time) (AccessToken, s
 
 	// Product access tokens have a workspace-specific session, not the
 	// parent identity established by the initial hepos Accounts token.
-	if s.ClientID == HepClient && !initial {
+	if !initial {
 		return access, claims.Workspace
 	}
 
@@ -135,11 +123,6 @@ func (s *Session) setTokens(tokens tokenResponse, now time.Time) (AccessToken, s
 	for _, c := range []Claims{claims, identity} {
 		s.Subject = first(s.Subject, c.Subject)
 		s.Email = first(s.Email, c.Email)
-
-		if s.ClientID != HepClient {
-			s.Workspace = first(c.Workspace, s.Workspace)
-		}
-
 		s.SessionID = first(c.SessionID, s.SessionID)
 	}
 
@@ -186,13 +169,6 @@ func (s *Service) loadSharedSession(profile Profile) (*Session, credentials.Loca
 		return nil, "", err
 	}
 
-	if profile.chatDevice && session.ChatDevice == nil {
-		return nil, "", exit.New(
-			exit.Blocked,
-			"the stored Chat device enrollment is not usable; revoke it in Chat and Accounts",
-		)
-	}
-
 	session.location = location
 
 	return session, location, nil
@@ -202,13 +178,11 @@ func (p Profile) decodeSession(body []byte) (*Session, error) {
 	var session Session
 	if err := sonic.Unmarshal(body, &session); err != nil || session.RefreshToken == "" || session.ID == "" ||
 		session.Version != sessionVersion {
-		return nil, exit.New(exit.Auth, "the stored "+p.signInName()+" sign-in is unreadable; run `"+
-			p.loginCommand()+"`")
+		return nil, exit.New(exit.Auth, "the stored hepos sign-in is unreadable; run `"+p.loginCommand()+"`")
 	}
 
-	if session.ClientID != p.deviceClient() {
-		return nil, exit.New(exit.Auth, "the stored "+p.signInName()+
-			" sign-in has the wrong client; run `"+p.loginCommand()+"`")
+	if session.ClientID != HepClient {
+		return nil, exit.New(exit.Auth, "the stored hepos sign-in has the wrong client; run `"+p.loginCommand()+"`")
 	}
 
 	return &session, nil
@@ -242,7 +216,7 @@ func (s *Service) saveSession(profile Profile, session *Session, rotated bool) (
 // longer than ctx's deadline leaves.
 func (s *Service) RememberWorkspaceName(ctx context.Context, profile Profile, known *Session, workspace, name string) {
 	name = Clean(name, maxClaim)
-	if profile.chatDevice || known == nil || known.ID == "" || workspace == "" || name == "" ||
+	if known == nil || known.ID == "" || workspace == "" || name == "" ||
 		known.Workspace != workspace || known.WorkspaceName == name {
 		return
 	}
@@ -282,8 +256,7 @@ func (s *Service) cachedToken(profile Profile, session *Session, audience Audien
 
 func (a Audience) tokenFresh(token *AccessToken, now time.Time) bool {
 	switch a.ID {
-	case AudienceAccounts, AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat,
-		AudienceChatDevice, AudienceBrain, AudienceArena:
+	case AudienceAccounts, AudienceTodo, AudienceApprovals, AudiencePublish, AudienceBrain, AudienceArena:
 		// The CLI uses the token immediately rather than handing it to a caching harness.
 		return token.Token != "" && token.ExpiresAt.Sub(now) > cachedUse
 	default:
@@ -301,12 +274,7 @@ func (s *Service) storedToken(profile Profile, session *Session, audience Audien
 
 	var token AccessToken
 
-	version := sessionVersion
-	if !profile.chatDevice {
-		version = humanTokenVersion
-	}
-
-	if sonic.Unmarshal(body, &token) != nil || token.Version != version || token.SignIn != session.ID {
+	if sonic.Unmarshal(body, &token) != nil || token.Version != humanTokenVersion || token.SignIn != session.ID {
 		return nil
 	}
 
@@ -365,18 +333,16 @@ func (s *Service) cacheToken(profile Profile, audience Audience, token *AccessTo
 // behind (in an unreachable keyring) is never handed out: deleting them is
 // tidying, and its errors are ignored.
 func (s *Service) forgetTokens(profile Profile, keep string) {
-	for _, audience := range profile.sessionAudiences() {
+	for _, audience := range profile.Audiences() {
 		if audience.ID != keep {
 			//nolint:errcheck,gosec // Best effort: a leftover token is bound to an ended sign-in.
 			s.SessionStore.Delete(profile.TokenName(audience))
 		}
 	}
 
-	if !profile.chatDevice {
-		for _, audience := range onDemandAudiences {
-			//nolint:errcheck,gosec // Best effort, as above.
-			s.SessionStore.Delete(profile.TokenName(audience))
-		}
+	for _, audience := range onDemandAudiences {
+		//nolint:errcheck,gosec // Best effort, as above.
+		s.SessionStore.Delete(profile.TokenName(audience))
 	}
 }
 
@@ -456,7 +422,7 @@ func (s *Service) SignIn(
 		return nil, err
 	}
 
-	redeemed, err := s.deviceSignIn(ctx, profile, show, !replace, false)
+	redeemed, err := s.deviceSignIn(ctx, profile, show, !replace)
 	if err != nil || redeemed.existing != nil {
 		return redeemed.existing, err
 	}
@@ -469,7 +435,7 @@ func (s *Service) SignIn(
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
 		defer cancel()
 
-		return nil, errors.Join(err, s.revoke(ctx, profile, profile.deviceClient(), session.RefreshToken))
+		return nil, errors.Join(err, s.revoke(ctx, profile, HepClient, session.RefreshToken))
 	}
 
 	return signedIn, nil
@@ -480,31 +446,18 @@ func (s *Service) sessionFromRedemption(profile Profile, id string, redeemed red
 
 	session := &Session{
 		Version: sessionVersion, ID: id, Issuer: profile.Issuer,
-		ClientID: profile.deviceClient(), SignedInAt: now.UTC(),
+		ClientID: HepClient, SignedInAt: now.UTC(),
 	}
 
 	access, workspace := session.setTokens(redeemed.tokens, now)
-	if !profile.chatDevice && uuid.Validate(workspace) == nil {
+	if uuid.Validate(workspace) == nil {
 		session.Workspace = workspace
 	}
 
 	return session, access
 }
 
-func (s *Service) stageSignIn(profile Profile, session *Session) error {
-	entries, err := s.loadRevokes(profile)
-	if err != nil {
-		return err
-	}
-
-	return s.saveRevokes(profile, append(entries, pendingRevoke{
-		Token: session.RefreshToken, Issuer: session.Issuer, SignIn: session.ID,
-	}))
-}
-
-// removeStagedSignIn removes only this grant, after its revocation or after
-// saving it as the active sign-in. If removal fails after promotion, pending
-// revocation still skips the active sign-in by ID.
+// removeStagedSignIn removes the pending revocation of only this grant.
 func (s *Service) removeStagedSignIn(profile Profile, id string) error {
 	entries, err := s.loadRevokes(profile)
 	if err != nil {
@@ -519,49 +472,6 @@ func (s *Service) removeStagedSignIn(profile Profile, id string) error {
 	return s.saveRevokes(profile, left)
 }
 
-// RejectedSignIn reports the sanitized cleanup outcome for a rejected Chat
-// device grant, independently of the error that interrupted enrollment.
-type RejectedSignIn struct {
-	profile   Profile
-	retained  bool
-	confirmed bool
-}
-
-func (e *RejectedSignIn) Error() string {
-	address := "`hep chat device disconnect --env " + e.profile.Name + "`"
-	switch {
-	case e.confirmed:
-		return "hep revoked the unverified Chat device sign-in"
-	case e.retained:
-		return "Accounts did not confirm revoking the unverified Chat device sign-in; retry with " + address
-	default:
-		return "Accounts did not confirm revoking the unverified Chat device sign-in and hep could not keep it; revoke it in Accounts"
-	}
-}
-
-// revokeRejected runs with the lock held, without touching the prior sign-in.
-func (s *Service) revokeRejected(ctx context.Context, profile Profile, rejected *Session, retained bool) error {
-	outcome := &RejectedSignIn{profile: profile, retained: retained}
-	if ctx.Err() != nil {
-		// The handle is already staged, or the operator must revoke it in
-		// Accounts. Do not spend the remaining interruption budget on I/O.
-		return outcome
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
-	defer cancel()
-
-	confirmed := s.revoke(ctx, profile, rejected.ClientID, rejected.RefreshToken) == nil
-	if confirmed && retained && ctx.Err() == nil {
-		//nolint:errcheck,gosec // A later retry of an already revoked grant is safe.
-		s.removeStagedSignIn(profile, rejected.ID)
-	}
-
-	outcome.confirmed = confirmed
-
-	return outcome
-}
-
 // previousSignIn is the stored sign-in a new one replaces. An unreadable one
 // is simply replaced. One in a credential store that does not answer would be
 // orphaned, so hep refuses until it can read it, unless hep never stored this
@@ -573,15 +483,15 @@ func (s *Service) previousSignIn(profile Profile) (*Session, error) {
 	switch {
 	case err == nil:
 		return previous, nil
-	case exit.CodeOf(err) == exit.Auth && !profile.chatDevice:
+	case exit.CodeOf(err) == exit.Auth:
 		return nil, nil
 	case errors.Is(err, credentials.ErrUnavailable) && !s.SessionStore.KeyringAvailable() &&
 		!s.sessionCredentials().marked(profile.SessionName()):
 		return nil, nil
 	}
 
-	return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read the stored %s sign-in it "+
-		"would replace without signing it out; unlock the OS credential store first: %w", profile.signInName(), err))
+	return nil, exit.With(exit.Blocked, fmt.Errorf("hep cannot read the stored hepos sign-in it "+
+		"would replace without signing it out; unlock the OS credential store first: %w", err))
 }
 
 // keep stores a new sign-in under the session lock, signs the one it
@@ -672,7 +582,7 @@ var ErrSignInChanged = exit.New(
 // UseWorkspace commits a selection from this sign-in's live account directory.
 // Reload under the refresh lock so an intervening rotation is not overwritten.
 func (s *Service) UseWorkspace(profile Profile, signIn, workspace, name string) error {
-	if profile.chatDevice || signIn == "" || uuid.Validate(workspace) != nil {
+	if signIn == "" || uuid.Validate(workspace) != nil {
 		return exit.New(exit.Blocked, "cannot select that hepos workspace")
 	}
 
@@ -776,11 +686,6 @@ func (s *Service) mintLocked(
 
 	access, err := s.refreshAndKeep(ctx, profile, session, audience)
 	if errors.Is(err, errSignedOutMarker) {
-		if profile.chatDevice {
-			// Keep the receipt for manual recovery when Accounts has already ended the grant.
-			return nil, errChatDeviceGrantEnded
-		}
-
 		// The issuer ended the sign-in: it is of no use any more.
 		return nil, errors.Join(err, s.deleteSignIn(profile))
 	}
@@ -792,10 +697,6 @@ func (s *Service) mintLocked(
 	// Near the session's absolute end the issuer mints shorter tokens; refuse
 	// one that would expire while a harness or command is still using it.
 	if !audience.tokenFresh(access, s.Now()) {
-		if profile.chatDevice {
-			return nil, exit.New(exit.Auth, "the Chat device sign-in is expiring; run `"+profile.loginCommand()+"`")
-		}
-
 		return nil, exit.New(exit.Auth, "hep's hepos sign-in for --env "+profile.Name+" ends at "+
 			access.ExpiresAt.Format(time.RFC3339)+"; run `"+profile.loginCommand()+" --replace`")
 	}
@@ -849,7 +750,7 @@ func (s *Service) usableSession(profile Profile, audience Audience, signIn strin
 		return nil, "", errOtherIssuer(profile)
 	}
 
-	if !profile.chatDevice && audience.ID != AudienceAccounts && uuid.Validate(session.Workspace) != nil {
+	if audience.ID != AudienceAccounts && uuid.Validate(session.Workspace) != nil {
 		return nil, "", exit.With(exit.Auth, notGranted{"no workspace selected; run `hep workspaces list --env " +
 			profile.Name + "`, then `hep workspaces use <name-or-id> --env " + profile.Name + "`"})
 	}
@@ -901,7 +802,7 @@ func (s *Service) refreshOnce(
 
 	tokens, err := s.refresh(ctx, profile, session, audience)
 	if err != nil {
-		if IsNotGranted(err) && !profile.chatDevice {
+		if IsNotGranted(err) {
 			// A rejected cached token must not mask a live denial on the next command.
 			if deleteErr := s.SessionStore.Delete(profile.TokenName(audience)); deleteErr != nil &&
 				!errors.Is(deleteErr, credentials.ErrNotFound) {
@@ -923,7 +824,7 @@ func (s *Service) refreshOnce(
 
 	// The successor is durable even if the access token is unusable. Accounts
 	// may omit wid when membership ended; products must always bind it.
-	if !profile.chatDevice && workspace != session.Workspace && (audience.ID != AudienceAccounts || workspace != "") {
+	if workspace != session.Workspace && (audience.ID != AudienceAccounts || workspace != "") {
 		return nil, false, exit.New(exit.Auth, "hepos Accounts returned a token for the wrong workspace")
 	}
 
@@ -964,7 +865,7 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 		}
 	}
 
-	shared, err := s.signOutLocked(ctx, profile, nil)
+	shared, err := s.signOutLocked(ctx, profile)
 	if err != nil {
 		return signedIn || shared, err
 	}
@@ -974,28 +875,20 @@ func (s *Service) SignOut(ctx context.Context, profile Profile) (signedIn bool, 
 	return signedIn || shared || retired, err
 }
 
-func (s *Service) signOutLocked(
-	ctx context.Context, profile Profile, beforeRevoke func(*Session) error,
-) (bool, error) {
+func (s *Service) signOutLocked(ctx context.Context, profile Profile) (bool, error) {
 	session, _, err := s.loadSharedSession(profile)
 	if errors.Is(err, credentials.ErrUnavailable) && !s.sessionCredentials().marked(profile.SessionName()) &&
-		(profile.chatDevice || !s.SessionStore.KeyringAvailable()) {
+		!s.SessionStore.KeyringAvailable() {
 		// No file and no record of storing a keyring sign-in.
 		if err = s.revokePending(ctx, profile, "", tokenTimeout); err != nil {
-			return false, pendingRevokeError(profile, err)
+			return false, errors.Join(ErrPendingRevoke, err)
 		}
 
 		return false, nil
 	}
 
-	if err != nil && (beforeRevoke != nil || exit.CodeOf(err) != exit.Auth) {
+	if err != nil && exit.CodeOf(err) != exit.Auth {
 		return false, err
-	}
-
-	if session != nil && beforeRevoke != nil {
-		if err = beforeRevoke(session); err != nil {
-			return false, err
-		}
 	}
 
 	// A sign-in of another issuer is only deleted: its refresh token goes to
@@ -1014,7 +907,7 @@ func (s *Service) signOutLocked(
 	}
 
 	if err = s.revokePending(ctx, profile, "", tokenTimeout); err != nil {
-		return session != nil, pendingRevokeError(profile, err)
+		return session != nil, errors.Join(ErrPendingRevoke, err)
 	}
 
 	return session != nil, nil
@@ -1025,34 +918,18 @@ func (s *Service) signOutLocked(
 var ErrPendingRevoke = exit.New(exit.Failure, "hepos did not confirm signing out earlier sign-ins of hep; hep "+
 	"keeps them and tries again at the next `hep login` or `hep logout`")
 
-func pendingRevokeError(profile Profile, err error) error {
-	if profile.chatDevice {
-		return exit.New(exit.Failure, "hep could not finish revoking earlier Chat device sign-ins; "+
-			"retry with `hep chat device disconnect --env "+profile.Name+"`")
-	}
-
-	return errors.Join(ErrPendingRevoke, err)
-}
-
 // ErrRevokeFailed is a sign-out the issuer did not confirm; the sign-in is
 // kept so it can be revoked later.
 var ErrRevokeFailed = errors.New("hepos did not confirm the sign-out")
 
 func errOtherIssuer(profile Profile) error {
-	if profile.chatDevice {
-		return exit.New(exit.Auth, "the stored Chat device sign-in is from another issuer; run `"+
-			profile.loginCommand()+"`")
-	}
-
 	return exit.New(exit.Auth, "hep's stored hepos sign-in for --env "+profile.Name+
 		" is from another issuer; sign in again: `hep login --env "+profile.Name+"`")
 }
 
 func errNotSignedIn(profile Profile, audience Audience) error {
 	switch audience.ID {
-	case AudienceChatDevice:
-		return exit.New(exit.Auth, "hep has no Chat device sign-in; run `"+profile.loginCommand()+"`")
-	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceChat, AudienceBrain, AudienceArena:
+	case AudienceTodo, AudienceApprovals, AudiencePublish, AudienceBrain, AudienceArena:
 		return exit.New(exit.Auth, "hep is not signed in to "+audience.Name+" for --env "+profile.Name+
 			"; run `"+profile.loginCommand()+"`")
 	}
@@ -1087,13 +964,6 @@ func (s *Service) lockSessionWithin(profile Profile, wait time.Duration) (func()
 	}
 
 	file, err := lockNamed(s.SessionDir, profile.SessionName()+".lock", "using the hepos sign-in", wait)
-	if err != nil && profile.chatDevice {
-		return nil, exit.New(
-			exit.Blocked,
-			"could not lock the shared Chat device credential; check the OS user's state directory and retry",
-		)
-	}
-
 	if err != nil {
 		return nil, err
 	}

@@ -33,8 +33,8 @@ hep --qa workspaces list --json
 
 Names match exactly, ignoring case. If several workspaces share a name, use the ID shown for
 the one you want. Unknown or ambiguous names leave the selection unchanged. Switching affects
-all terminals in that environment. It does not move scoped keys, harnesses with their own
-sign-ins, or hepos Chat device enrollments. Commands tied to the old selection may need to be
+all terminals in that environment. It does not move scoped keys or harnesses with their own
+sign-ins. Commands tied to the old selection may need to be
 restarted; they never retry in your new workspace. If you lose membership, choose another
 workspace explicitly. There is no automatic fallback.
 
@@ -61,8 +61,7 @@ workspace explicitly. There is no automatic fallback.
   temporary QA URL overrides you no longer need, run `hep --qa login` and store fresh QA
   keys if needed. Re-run `hep --qa install` with your usual options for each
   installed harness and restart it. The QA provider is now `hep-qa-infra`; sign in again
-  in harnesses that manage their own credentials. Rejoin QA Chat devices separately with
-  `hep --qa chat device join`. Production is unchanged.
+  in harnesses that manage their own credentials. Production is unchanged.
 - **Upgrading from per-directory file storage:** Before switching versions, revoke sign-ins
   from any other previously used config directories in Accounts. `hep login` and `hep logout`
   retire older file-backed grants in the current config directory only; hep does not look in
@@ -70,13 +69,16 @@ workspace explicitly. There is no automatic fallback.
   to switch to the shared sign-in. Old product-specific sign-ins are not used; run
   `hep login` for the environment and workspace you want.
 - **Upgrading to account state under `~/.local/state/hep`:** hep no longer looks in
-  `~/.hep-session` or `~/.hep-chat-device` (no migration). Before upgrading, with the old
-  version, run `hep logout --env <env>` for each environment and `hep chat --env <env> device
-  disconnect`, or revoke those sign-ins in Accounts; then remove
-  `~/.hep-session` and `~/.hep-chat-device`, upgrade, and run `hep login` (and join Chat
-  devices) again. Skipping the sign-out leaves old sign-ins behind: keyring entries keep their
+  `~/.hep-session` (no migration). Before upgrading, with the old version, run
+  `hep logout --env <env>` for each environment, or revoke those sign-ins in Accounts; then
+  remove `~/.hep-session`, upgrade, and run `hep login` again.
+  Skipping the sign-out leaves old sign-ins behind: keyring entries keep their
   names, but the old markers, locks and file-backed sign-ins do not carry over, so with a
   locked keyring or no keyring an old sign-in stays at the issuer unrevoked.
+- **A computer that an older hep joined to hepos Chat as a device:** That sign-in is separate, and hep
+  no longer reads, renews or revokes it. Revoke it in Accounts. Then delete `~/.local/state/hep/chat-device`
+  and `~/.hep-chat-device`, and in the OS credential store the entries of the service `hep` whose names
+  start with `session-chat-device-`.
 - The hepos account API refuses these tokens: key mode (`--auth key`) still needs a scoped
   workspace key (`hep_…`, [accounts ADR 0015](https://github.com/hepdevorg/accounts/blob/main/docs/adr/0015-scoped-workspace-api-keys.md))
   made in Accounts → Workspace → API keys (https://app.accounts.qa.hep.dev on QA). Give each

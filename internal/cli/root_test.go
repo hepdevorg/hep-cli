@@ -46,7 +46,7 @@ func run(t *testing.T, args ...string) (stdout, stderr string, code int) {
 func TestCommandsNeverReachTheRealAccountHome(t *testing.T) {
 	for _, args := range [][]string{
 		{"logout", "--env", "qa"},
-		{"chat", "status", "--env", "qa", "--workspace", "10000000-0000-4000-8000-000000000001"},
+		{"brain", "ls", "--env", "qa"},
 		{"status"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -63,6 +63,19 @@ func TestCommandsNeverReachTheRealAccountHome(t *testing.T) {
 			}, args)
 			t.Fatal("the command ran without an account home and never reached the guard")
 		})
+	}
+}
+
+// Decisions of the owner of hepos, 27 December 2026: these are not hep's.
+func TestCommandsHepLeavesToTheConsoles(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range [][]string{{"chat"}} {
+		for _, args := range [][]string{path, append([]string{"help"}, path...)} {
+			if stdout, stderr, code := run(t, args...); code != int(exit.Usage) || stdout != "" {
+				t.Errorf("hep %s = %d: %s%s; want an unknown command", strings.Join(args, " "), code, stdout, stderr)
+			}
+		}
 	}
 }
 

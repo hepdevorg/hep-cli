@@ -104,8 +104,7 @@ func TestLoginDeviceGrant(t *testing.T) {
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || report.Replaced ||
 		len(report.Products) != len(hepAudiences) || strings.Contains(stdout, `"granted"`) ||
-		report.Products[7].ID != "chat" || report.Products[8].ID != "brain" ||
-		strings.Contains(stdout, "rt-") {
+		report.Products[7].ID != "brain" || strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
 }

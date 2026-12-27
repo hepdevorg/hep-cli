@@ -49,8 +49,6 @@ type Profile struct {
 	// ApprovalsAPI is the Approvals api plane's origin (no /v1),
 	// ApprovalsConsole its console's origin, where people decide.
 	ApprovalsAPI, ApprovalsConsole string
-	// ChatAPI is the Chat API origin, ChatConsole its console's origin.
-	ChatAPI, ChatConsole string
 	// BrainAPI is the hepos Brain API origin, BrainConsole its console's origin.
 	BrainAPI, BrainConsole string
 	// AccountsConsole is the Accounts console origin, where scoped workspace
@@ -67,8 +65,6 @@ type Profile struct {
 	PublishAPI string
 	// Arena is the hepos Arena origin, which serves its rooms and its API.
 	Arena string
-	// chatDevice selects the isolated Chat device seat credential.
-	chatDevice bool
 	// realm isolates credentials when a compiled environment moves to new
 	// hosts. Empty preserves the original environment's store names.
 	realm string
@@ -93,10 +89,8 @@ var profiles = map[string]Profile{
 		TodoConsole:      "https://app.todo." + qaDomain,
 		ApprovalsAPI:     "https://api.approvals." + qaDomain,
 		ApprovalsConsole: "https://app.approvals." + qaDomain,
-		ChatAPI:          "https://api.chat." + qaDomain,
 		BrainAPI:         "https://api.brain." + qaDomain,
 		BrainConsole:     "https://app.brain." + qaDomain,
-		ChatConsole:      "https://app.chat." + qaDomain,
 		PublishAPI:       "https://api.hepf." + qaDomain,
 		Arena:            "https://app.arena." + qaDomain,
 		FlowsAPI:         "https://api.flows." + qaDomain,
@@ -122,10 +116,8 @@ var profiles = map[string]Profile{
 		TodoConsole:      "https://app.todo.hep.dev",
 		ApprovalsAPI:     "https://api.approvals.hep.dev",
 		ApprovalsConsole: "https://app.approvals.hep.dev",
-		ChatAPI:          "https://api.chat.hep.dev",
 		BrainAPI:         "https://api.brain.hep.dev",
 		BrainConsole:     "https://app.brain.hep.dev",
-		ChatConsole:      "https://app.chat.hep.dev",
 		PublishAPI:       "https://api.hepf.hep.dev",
 		Arena:            "https://app.arena.hep.dev",
 		FlowsAPI:         "https://api.flows.hep.dev",
@@ -194,10 +186,7 @@ const (
 	AudienceTodo      = "todo"
 	AudienceApprovals = "approvals"
 	AudiencePublish   = "publish"
-	AudienceChat      = "chat"
 	AudienceBrain     = "brain"
-	// AudienceChatDevice identifies the separate Chat device seat credential.
-	AudienceChatDevice = "chat-device"
 	// AudienceAccounts redeems the human sign-in and reads the workspace directory.
 	AudienceAccounts = "accounts"
 	// AudienceBYOK is Gateway's credential management audience, minted on demand.
@@ -213,7 +202,7 @@ var onDemandAudiences = [...]Audience{
 }
 
 // audienceCount is how many audiences hep's sign-in has.
-const audienceCount = 9
+const audienceCount = 8
 
 // Audiences lists products that can request tokens from the shared sign-in.
 func (p Profile) Audiences() [audienceCount]Audience {
@@ -225,69 +214,24 @@ func (p Profile) Audiences() [audienceCount]Audience {
 		{ID: AudienceTodo, Name: "hepos Todo", Resource: "hept-api"},
 		{ID: AudienceApprovals, Name: "hepos Approvals", Resource: "hepa-api"},
 		{ID: AudiencePublish, Name: "hepos Publish", Resource: "hepf-api"},
-		{ID: AudienceChat, Name: "hepos Chat", Resource: "hepy-api"},
 		{ID: AudienceBrain, Name: "hepos Brain", Resource: "brains-api"},
 	}
 }
 
-const chatSeatClient = "hepy-device"
-
-var chatSeatAudiences = [...]Audience{{ID: AudienceChatDevice, Name: "hepos Chat device", Resource: "hepy-api"}}
-
-// ForChatDevice selects the public client for a single enrolled Chat device.
-func (p Profile) ForChatDevice() Profile {
-	p.chatDevice = true
-	return p
-}
-
-func (p Profile) deviceClient() string {
-	if p.chatDevice {
-		return chatSeatClient
-	}
-
-	return HepClient
-}
-
-func (p Profile) sessionAudiences() []Audience {
-	if p.chatDevice {
-		return chatSeatAudiences[:]
-	}
-
-	audiences := p.Audiences()
-
-	return audiences[:]
-}
-
-func (p Profile) loginCommand() string {
-	if p.chatDevice {
-		return "hep chat device join --env " + p.Name
-	}
-
-	return "hep login --env " + p.Name
-}
-
-func (p Profile) signInName() string {
-	if p.chatDevice {
-		return "Chat device"
-	}
-
-	return "hepos"
-}
+func (p Profile) loginCommand() string { return "hep login --env " + p.Name }
 
 // Audience looks up an audience of the sign-in, including on-demand audiences
 // that are not offered separately on the approval screen.
 func (p Profile) Audience(id string) (Audience, bool) {
-	for _, audience := range p.sessionAudiences() {
+	for _, audience := range p.Audiences() {
 		if audience.ID == id {
 			return audience, true
 		}
 	}
 
-	if !p.chatDevice {
-		for _, audience := range onDemandAudiences {
-			if audience.ID == id {
-				return audience, true
-			}
+	for _, audience := range onDemandAudiences {
+		if audience.ID == id {
+			return audience, true
 		}
 	}
 
@@ -296,10 +240,6 @@ func (p Profile) Audience(id string) (Audience, bool) {
 
 // deviceAudience is the only resource used during authorization and redemption.
 func (p Profile) deviceAudience() Audience {
-	if p.chatDevice {
-		return chatSeatAudiences[0]
-	}
-
 	audience, _ := p.Audience(AudienceAccounts)
 
 	return audience

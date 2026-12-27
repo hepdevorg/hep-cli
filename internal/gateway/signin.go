@@ -77,12 +77,7 @@ type DeviceCode struct {
 
 // errSignedOut is a refresh token the issuer no longer accepts.
 func errSignedOut(profile Profile) error {
-	if profile.chatDevice {
-		return exit.With(exit.Auth, signedOut{"the Chat device sign-in ended or was revoked; run `" +
-			profile.loginCommand() + "`"})
-	}
-
-	return exit.With(exit.Auth, signedOut{"the " + profile.signInName() + " sign-in for --env " + profile.Name +
+	return exit.With(exit.Auth, signedOut{"the hepos sign-in for --env " + profile.Name +
 		" ended or was revoked; run `" + profile.loginCommand() + "`"})
 }
 
@@ -98,11 +93,6 @@ func (signedOut) Is(target error) bool { return target == errSignedOutMarker }
 
 // errNotGranted describes a current authorization failure, not an ended identity.
 func errNotGranted(profile Profile, audience Audience) error {
-	if profile.chatDevice {
-		return exit.With(exit.Auth, notGranted{"the approved workspace does not grant Chat device enrollment" +
-			"; turn on Chat in the workspace and run `" + profile.loginCommand() + "`"})
-	}
-
 	if audience.ID == AudienceAccounts {
 		return exit.With(exit.Blocked, notGranted{"hepos Accounts refused the account API audience; " +
 			"your shared sign-in was not replaced"})
@@ -216,8 +206,7 @@ func (s *Service) discover(ctx context.Context, profile Profile) (endpoints, err
 	}
 
 	if found.Issuer != profile.Issuer {
-		return found, errors.New("the issuer's discovery document does not match the configured " +
-			profile.signInName() + " issuer")
+		return found, errors.New("the issuer's discovery document does not match the configured hepos issuer")
 	}
 
 	return found, nil
@@ -294,12 +283,11 @@ type redemption struct {
 	existing *SignedIn
 	audience Audience
 	tokens   tokenResponse
-	finish   func() // on a verified redemption, releases the session lock and exit hold
 }
 
-// deviceSignIn requests hepos Accounts for people and hepos Chat for a device seat.
+// deviceSignIn signs a person in at hepos Accounts.
 func (s *Service) deviceSignIn(
-	ctx context.Context, profile Profile, show func(DeviceCode), reuse, requireComplete bool,
+	ctx context.Context, profile Profile, show func(DeviceCode), reuse bool,
 ) (redemption, error) {
 	found, err := s.discover(ctx, profile)
 	if err != nil {
@@ -307,16 +295,10 @@ func (s *Service) deviceSignIn(
 	}
 
 	form := url.Values{
-		"client_id": {profile.deviceClient()}, "scope": {signInScope}, "resource": {profile.deviceAudience().Resource},
+		"client_id": {HepClient}, "scope": {signInScope}, "resource": {profile.deviceAudience().Resource},
 	}
-
-	switch {
-	case requireComplete:
-		form.Set("hep_device_name", ChatDeviceLabel)
-	case !profile.chatDevice:
-		if name := s.deviceName(); name != "" {
-			form.Set("hep_device_name", name)
-		}
+	if name := s.deviceName(); name != "" {
+		form.Set("hep_device_name", name)
 	}
 
 	body, status, err := s.postForm(ctx, found.DeviceAuthorization, form)
@@ -341,22 +323,11 @@ func (s *Service) deviceSignIn(
 	// The approval page must be the issuer's own: hep shows its address.
 	issuer, _ := secureURL(profile.Issuer)
 
-	if requireComplete {
-		page, ok := completeDeviceApproval(issuer, start.VerificationURIComplete, start.UserCode)
-		if !ok {
-			return redemption{}, errors.New("start the sign-in: Accounts returned no valid prefilled approval URL")
-		}
-
-		show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
-
-		return s.pollDevice(ctx, profile, found, start, reuse)
-	}
-
 	verification := start.VerificationURIComplete
 	_, query, _ := strings.Cut(verification, "?")
 
 	// The complete URL may prefill the public code, not carry the device code.
-	if profile.chatDevice || query != "user_code="+start.UserCode || !sameOrigin(issuer, verification) {
+	if query != "user_code="+start.UserCode || !sameOrigin(issuer, verification) {
 		verification = start.VerificationURI
 	}
 
@@ -368,19 +339,6 @@ func (s *Service) deviceSignIn(
 	show(DeviceCode{URL: page.String(), UserCode: start.UserCode})
 
 	return s.pollDevice(ctx, profile, found, start, reuse)
-}
-
-// The Accounts chooser's complete URL may carry only the displayed user
-// code. Never open a different route, a redirect parameter, or plain HTTP.
-func completeDeviceApproval(issuer *url.URL, address, code string) (*url.URL, bool) {
-	page, ok := secureURL(address)
-	if !ok || issuer.Scheme != "https" || page.Scheme != issuer.Scheme || !strings.EqualFold(page.Host, issuer.Host) ||
-		page.EscapedPath() != strings.TrimRight(issuer.EscapedPath(), "/")+"/device" ||
-		strings.Contains(address, "#") {
-		return nil, false
-	}
-
-	return page, page.RawQuery == "user_code="+code
 }
 
 // pollDevice polls the token endpoint at the issuer's interval (5 s by
@@ -419,8 +377,8 @@ func (s *Service) pollDevice(
 			}
 		}
 
-		tokens, status, finish, err := s.pollToken(ctx, profile, found.Token, url.Values{
-			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {profile.deviceClient()},
+		tokens, status, err := s.pollToken(ctx, found.Token, url.Values{
+			"grant_type": {deviceGrant}, "device_code": {start.DeviceCode}, "client_id": {HepClient},
 			"resource": {audience.Resource},
 		})
 		if err != nil {
@@ -429,12 +387,8 @@ func (s *Service) pollDevice(
 
 		switch {
 		case status == http.StatusOK:
-			return redemption{tokens: tokens, audience: audience, finish: finish}, nil
+			return redemption{tokens: tokens, audience: audience}, nil
 		case tokens.Error == "invalid_target":
-			if profile.chatDevice {
-				return redemption{}, errNotGranted(profile, audience)
-			}
-
 			return redemption{}, exit.New(exit.Auth, "hepos Accounts refused the device sign-in for its account API")
 		case tokens.Error == "authorization_pending":
 		case tokens.Error == "slow_down":
@@ -457,65 +411,24 @@ func deviceWaitError(err error) error {
 	return err
 }
 
-// A verified sign-in must have the lock before the exchange can mint a grant.
-// Release it on an unsuccessful poll: the person approves and waits outside
-// the lock. On success the caller takes it to stage the revocation handle.
-func (s *Service) pollToken(
-	ctx context.Context, profile Profile, address string, form url.Values,
-) (_ tokenResponse, status int, finish func(), _ error) {
-	var end func()
-
-	if profile.chatDevice {
-		unlock, err := s.lockSession(profile)
-		if err != nil {
-			return tokenResponse{}, 0, nil, err
-		}
-
-		if err = ctx.Err(); err != nil {
-			unlock()
-
-			return tokenResponse{}, 0, nil, deviceWaitError(err)
-		}
-
-		release := exit.Hold()
-		end = func() {
-			unlock()
-			release()
-		}
-
-		defer func() {
-			if finish == nil {
-				end()
-			}
-		}()
-
-		// The issuer may already have redeemed the code when cancellation
-		// arrives. Give its response and the keyring write time to finish.
-		exchange, cancel := context.WithTimeout(context.WithoutCancel(ctx), tokenTimeout)
-		defer cancel()
-
-		ctx = exchange
-	}
-
+// pollToken asks once for the tokens of an approved device code. An OAuth
+// refusal is an answer, not an error.
+func (s *Service) pollToken(ctx context.Context, address string, form url.Values) (tokenResponse, int, error) {
 	body, status, err := s.postForm(ctx, address, form)
 	if err != nil {
-		return tokenResponse{}, 0, nil, fmt.Errorf("finish the sign-in: %w", err)
+		return tokenResponse{}, 0, fmt.Errorf("finish the sign-in: %w", err)
 	}
 
 	var tokens tokenResponse
 	if sonic.Unmarshal(body, &tokens) != nil {
-		return tokenResponse{}, 0, nil, issuerError("finish the sign-in", status, "")
+		return tokenResponse{}, 0, issuerError("finish the sign-in", status, "")
 	}
 
-	if status != http.StatusOK {
-		return tokens, status, nil, nil
+	if status == http.StatusOK && !tokens.valid() {
+		return tokenResponse{}, 0, errors.New("finish the sign-in: the issuer's tokens are incomplete")
 	}
 
-	if !tokens.valid() {
-		return tokenResponse{}, 0, nil, errors.New("finish the sign-in: the issuer's tokens are incomplete")
-	}
-
-	return tokens, status, end, nil
+	return tokens, status, nil
 }
 
 // refresh trades refreshToken for an access token for audience and the
@@ -537,7 +450,7 @@ func (s *Service) refresh(
 		"grant_type": {"refresh_token"}, "refresh_token": {session.RefreshToken}, "client_id": {session.ClientID},
 		"resource": {audience.Resource},
 	}
-	if session.ClientID == HepClient && session.Workspace != "" {
+	if session.Workspace != "" {
 		form.Set("workspace_id", session.Workspace)
 	}
 

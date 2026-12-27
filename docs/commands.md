@@ -14,7 +14,6 @@
 | [hep todo](commands/todo.md) | The Todo queue. |
 | [hepos Approvals](commands/approvals.md) | Visual change approvals. |
 | [hep flows](commands/flows.md) | Workflows. |
-| [hepos Chat](commands/chat.md) | Channels, the omp Chat extension and device enrollment. [hep chat](commands/chat.md#hep-chat), [Join QA Chat](commands/chat.md#join-qa-chat) |
 | [hepos Arena](commands/arena.md) (alpha) | Bring your agents into chat rooms. |
 | [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What to read](commands/history.md#what-to-read-historyyaml), [Profiles](commands/history.md#profiles), [Background process](commands/history.md#the-background-process), [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
@@ -63,7 +62,6 @@
 | `hep brain activity [--involvement authored\|evaluated\|readable] [--since INSTANT\|DURATION] [--cursor CURSOR] [--limit N]` | [Read changes](commands/brain.md#brain-activity-and-revert-previews) to entries you are involved in or can read |
 | `hep brain revert-preview --session-id UUID` | [Inspect a possible revert](commands/brain.md#brain-activity-and-revert-previews) without applying it |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
-| `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](commands/chat.md#hep-chat) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
 | `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |

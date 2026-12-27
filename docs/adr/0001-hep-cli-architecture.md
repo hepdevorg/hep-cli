@@ -3,7 +3,8 @@
 Status: accepted (2026-11-24); amended 2026-11-25 (exit codes 8 and 9 for `hep approvals`,
 [hep-cli#6](https://github.com/hepdevorg/hep-cli/issues/6)); amended 2026-12-09 (§5, per-service
 URL overrides, owner decision); amended 2026-12-09 (§4, transparent file storage, owner
-decision).
+decision); amended 2026-12-27 (owner decision: hep has no Chat commands, so the Chat device seat in
+§4 and §5 and its `chat-device/` directory no longer exist).
 Sources: [hep-cli#2](https://github.com/hepdevorg/hep-cli/issues/2) (the shared binary),
 [hep-cli#3](https://github.com/hepdevorg/hep-cli/issues/3) (delivery checklist), the
 [connect-and-use spec](https://github.com/hepdevorg/planning/blob/main/products/hepg/connect-and-use/spec.md)

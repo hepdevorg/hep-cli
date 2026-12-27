@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	// JWT payload: the initial selection and all subsequent product tokens name chatWorkspace.
+	// JWT payload: the initial selection and all subsequent product tokens name fixtureWorkspace.
+	fixtureWorkspace       = "10000000-0000-4000-8000-000000000001"
 	fixtureWorkspaceClaims = ".eyJ3aWQiOiIxMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDEifQ.sig"
 	initialRefresh         = "fixture-initial-refresh"
 	accountAccess          = "fixture-account" + fixtureWorkspaceClaims
@@ -204,7 +205,7 @@ func (f *approvalsAuthFixture) token(r *http.Request) *http.Response {
 		}
 	case "refresh_token":
 		if !slices.Equal(r.PostForm["resource"], []string{approvalsAudience}) ||
-			r.PostForm.Get("workspace_id") != chatWorkspace {
+			r.PostForm.Get("workspace_id") != fixtureWorkspace {
 			f.t.Error("refresh did not name the selected workspace and only the Approvals audience")
 		}
 
