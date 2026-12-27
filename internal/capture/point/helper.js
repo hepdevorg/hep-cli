@@ -1,7 +1,7 @@
 // Lets a person point at this mockup in hepos Approvals. hep adds it when it
 // captures the mockup. It does nothing until the page that frames the mockup
-// asks, says only where the person clicked and what is there, and keeps
-// nothing.
+// asks, says only where the person clicked and what is there, shows a note
+// the agent replied to on the part it is about, and keeps nothing.
 if (window.parent === window) return;
 
 const color = "oklch(0.55 0.15 148)";
@@ -27,7 +27,8 @@ root.innerHTML =
   "button { width: 28px; height: 28px; margin: -14px 0 0 -14px; padding: 0; border: 2px solid " + color + "; " +
   "border-radius: 14px 14px 14px 3px; background: white; color: oklch(0.4 0.13 148); " +
   "font: 600 14px/1 system-ui, sans-serif; box-shadow: 0 1px 4px oklch(0 0 0 / 0.35); cursor: pointer; " +
-  "pointer-events: auto; } button[data-sent] { background: " + color + "; border-color: white; color: white; }" +
+  "pointer-events: auto; } button[data-sent] { background: " + color + "; border-color: white; color: white; } " +
+  "button[data-reply=question] { background: oklch(0.52 0.12 65); }" +
   "</style><i hidden></i><div></div>";
 const outline = root.querySelector("i");
 const marks = root.querySelector("div");
@@ -69,6 +70,23 @@ function place() {
   });
 }
 
+// The part of this version a replied note is about: the only one of its kind
+// with its text, or the only one of its kind.
+function locate({ role, name, mark }) {
+  const kind = Array.from(document.body.querySelectorAll("*")).filter((el) => markOf(el) === mark && roleOf(el) === role);
+  const same = kind.filter((el) => nameOf(el, role) === name);
+  return same.length === 1 ? same[0] : kind.length === 1 ? kind[0] : null;
+}
+
+// Scrolls a pin into view and says it was pressed.
+function show(pin) {
+  const el = found.get(pin.key)?.el;
+  if (el) el.scrollIntoView({ block: "center", behavior: "instant" });
+  else scrollTo({ top: pin.y - innerHeight / 2, behavior: "instant" });
+  place();
+  marks.children[pins.indexOf(pin)].click();
+}
+
 function follow() {
   place();
   frame = on || pins.length ? requestAnimationFrame(follow) : 0;
@@ -100,11 +118,18 @@ window.addEventListener("message", ({ source, data }) => {
   on = data.on === true;
   open = String(data.open ?? "");
   pins = Array.isArray(data.pins) ? data.pins : [];
+  for (const pin of pins) {
+    const known = found.get(pin.key);
+    if (!pin.part || known?.el.isConnected) continue;
+    const el = locate(pin.part);
+    if (el) found.set(pin.key, { el, dx: el.getBoundingClientRect().width - 12, dy: 4 });
+  }
   marks.replaceChildren(...pins.map((pin) => {
     const node = document.createElement("button");
     node.type = "button";
     node.tabIndex = -1;
-    node.textContent = String(pin.number);
+    node.textContent = pin.reply === "question" ? "?" : pin.reply ? "✓" : String(pin.number);
+    if (pin.reply) node.dataset.reply = pin.reply;
     node.toggleAttribute("data-sent", pin.sent === true);
     // While the mockup is tried, a pin never takes a click meant for it.
     if (!on) node.style.pointerEvents = "none";
@@ -121,6 +146,8 @@ window.addEventListener("message", ({ source, data }) => {
   }
   if (on || pins.length) raise();
   if (!frame) follow();
+  const shown = pins.find((pin) => pin.key === data.show);
+  if (shown) show(shown);
   send({ ready: true });
 });
 
