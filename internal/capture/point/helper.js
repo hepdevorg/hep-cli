@@ -9,6 +9,8 @@ const color = "oklch(0.55 0.15 148)";
 const found = new Map();
 const load = Math.random().toString(36).slice(2);
 let on = false;
+// Whether a click with Shift held points while the mockup is tried.
+let shift = false;
 let open = "";
 let pins = [];
 let hovered = null;
@@ -39,6 +41,7 @@ const target = (x, y) => {
   const el = partAt(x, y);
   return el && !isBackground(el) ? el : null;
 };
+const points = (event) => on || (shift && event.shiftKey === true);
 const send = (message) => window.parent.postMessage({ hep: "point", v: 1, ...message }, "*");
 
 // The top layer: above a dialog the mockup opened since.
@@ -50,7 +53,7 @@ function raise() {
 
 function place() {
   const el = found.get(open)?.el ?? hovered;
-  const box = on && el?.isConnected ? el.getBoundingClientRect() : null;
+  const box = el?.isConnected ? el.getBoundingClientRect() : null;
   outline.hidden = !box;
   if (box) {
     outline.style.left = box.left - 4 + "px";
@@ -89,13 +92,14 @@ function show(pin) {
 
 function follow() {
   place();
-  frame = on || pins.length ? requestAnimationFrame(follow) : 0;
+  frame = on || pins.length || hovered || open ? requestAnimationFrame(follow) : 0;
 }
 
 function hover(el) {
   if (el === hovered) return;
   hovered = el;
   if (el) raise();
+  if (!frame) follow();
 }
 
 function point(el, x, y) {
@@ -116,6 +120,7 @@ function point(el, x, y) {
 window.addEventListener("message", ({ source, data }) => {
   if (source !== window.parent || data?.hep !== "point") return;
   on = data.on === true;
+  shift = data.shift === true;
   open = String(data.open ?? "");
   pins = Array.isArray(data.pins) ? data.pins : [];
   for (const pin of pins) {
@@ -131,8 +136,6 @@ window.addEventListener("message", ({ source, data }) => {
     node.textContent = pin.reply === "question" ? "?" : pin.reply ? "✓" : String(pin.number);
     if (pin.reply) node.dataset.reply = pin.reply;
     node.toggleAttribute("data-sent", pin.sent === true);
-    // While the mockup is tried, a pin never takes a click meant for it.
-    if (!on) node.style.pointerEvents = "none";
     node.addEventListener("click", () => {
       const box = node.getBoundingClientRect();
       send({ pin: pin.key, left: box.left + 14, top: box.top + 14 });
@@ -144,26 +147,25 @@ window.addEventListener("message", ({ source, data }) => {
     cursor.remove();
     hovered = null;
   }
-  if (on || pins.length) raise();
+  if (on || pins.length || open) raise();
   if (!frame) follow();
   const shown = pins.find((pin) => pin.key === data.show);
   if (shown) show(shown);
   send({ ready: true });
 });
 
-// While pointing, the mockup gets none of the person's clicks and presses;
-// scrolling still works.
+// What points, the mockup does not get; scrolling still works.
 for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click", "dblclick",
   "auxclick", "submit"]) {
   window.addEventListener(type, (event) => {
-    if (!on || event.composedPath().includes(layer)) return;
+    if (!points(event) || event.composedPath().includes(layer)) return;
     event.stopImmediatePropagation();
     if (event.cancelable && !type.startsWith("touch")) event.preventDefault();
     if (type === "click" && event.detail) point(target(event.clientX, event.clientY), event.clientX, event.clientY);
   }, { capture: true, passive: type.startsWith("touch") });
 }
 window.addEventListener("pointermove", (event) => {
-  if (on && event.pointerType !== "touch") hover(target(event.clientX, event.clientY));
+  if (event.pointerType !== "touch") hover(points(event) ? target(event.clientX, event.clientY) : null);
 }, true);
 document.addEventListener("pointerleave", () => hover(null));
 // By keyboard: Tab goes through the mockup's controls, Enter points at one.

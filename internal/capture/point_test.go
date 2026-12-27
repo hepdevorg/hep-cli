@@ -106,13 +106,14 @@ func TestMockupHelper(t *testing.T) {
 				let pressed = 0;
 				const save = document.querySelector("button");
 				save.onclick = () => { pressed++; };
-				const press = () => {
+				const press = (shiftKey) => {
 					const box = save.getBoundingClientRect();
 					save.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, composed: true,
-						detail: 1, clientX: box.left + 30, clientY: box.top + 10}));
+						detail: 1, shiftKey, clientX: box.left + 30, clientY: box.top + 10}));
 				};
 				addEventListener("message", ({data}) => {
-					if (data === "press") press();
+					if (data === "press") press(false);
+					if (data === "shift press") press(true);
 					if (data === "scroll") scrollTo(0, 500);
 					if (data === "count") parent.postMessage({pressed}, "*");
 				});</script>`)
@@ -137,6 +138,16 @@ func TestMockupHelper(t *testing.T) {
 					frame.postMessage("count", "*");
 					await until((it) => it.pressed === 1);
 					const quiet = !said.some((it) => it.pointed);
+					// Trying it, only a press with Shift points, and only once asked.
+					frame.postMessage("shift press", "*");
+					frame.postMessage({hep: "point", v: 1, on: false, shift: true, pins: []}, "*");
+					frame.postMessage("press", "*");
+					frame.postMessage("shift press", "*");
+					await until((it) => it.pointed);
+					frame.postMessage("count", "*");
+					const {pressed: tried} = await until((it) => it.pressed > 1);
+					const once = said.filter((it) => it.pointed).length === 1;
+					said.length = 0;
 					frame.postMessage({hep: "point", v: 1, on: true, pins: []}, "*");
 					frame.postMessage("press", "*");
 					const {pointed} = await until((it) => it.pointed);
@@ -149,7 +160,7 @@ func TestMockupHelper(t *testing.T) {
 					said.length = 0;
 					frame.postMessage("count", "*");
 					const {pressed} = await until((it) => "pressed" in it);
-					await fetch("/report?" + new URLSearchParams({quiet, pressed, shown: JSON.stringify(shown), pointed: JSON.stringify(pointed)}));
+					await fetch("/report?" + new URLSearchParams({quiet, tried, once, pressed, shown: JSON.stringify(shown), pointed: JSON.stringify(pointed)}));
 				})();</script>`)
 		default:
 			http.NotFound(w, r)
@@ -195,9 +206,11 @@ func TestMockupHelper(t *testing.T) {
 			t.Errorf("the replied note shows at %s, %v", got.Get("shown"), err)
 		}
 
-		if got.Get("quiet") != "true" || got.Get("pressed") != "1" {
-			t.Errorf("before being asked quiet=%s; presses while pointing and before: %s, want only the first",
-				got.Get("quiet"), got.Get("pressed"))
+		if got.Get("quiet") != "true" || got.Get("tried") != "3" || got.Get("once") != "true" ||
+			got.Get("pressed") != "3" {
+			t.Errorf("before being asked quiet=%s; presses the mockup got: %s tried, %s in all, want 3 and 3; "+
+				"only the asked-for Shift press pointed: %s", got.Get("quiet"), got.Get("tried"), got.Get("pressed"),
+				got.Get("once"))
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the mockup never said what was pointed at")
