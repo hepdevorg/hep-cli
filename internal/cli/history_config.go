@@ -99,7 +99,7 @@ type historyBound struct {
 	State    string   `json:"state,omitempty"`
 	Projects []string `json:"projects,omitempty"`
 	// Profile is the one that `hep history setup` was told to read, which hep had
-	// until v0.1.39 and which promised to read no other. It counts until
+	// until v0.1.41 and which promised to read no other. It counts until
 	// history.yaml has profiles. Unknown is a choice that could not be read.
 	Profile string `json:"profile,omitempty"`
 	Unknown bool   `json:"profile_unknown,omitempty"`
@@ -110,6 +110,8 @@ const (
 	historyKeptFile  = "-left-out.json"
 	historyBoundFile = "-settings.json"
 	historyLockFile  = ".lock"
+	// historyToldFile is there once the person was told what hep reads.
+	historyToldFile = ".told"
 )
 
 // usual are the history's directory and history.yaml of this home without any
