@@ -432,3 +432,13 @@ func digest(content []byte) string {
 
 	return hex.EncodeToString(sum[:])
 }
+
+// WritePrivate atomically writes a mode-0600 file of hep's in a private
+// directory, which it creates.
+func WritePrivate(path string, content []byte) error {
+	if err := privateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+
+	return writeFile(path, content, 0o600, nil)
+}

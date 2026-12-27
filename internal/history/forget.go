@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -15,7 +16,7 @@ import (
 // ErrDeletionPending is a deletion whose old copies are still in the
 // database's log because another process is reading it.
 var ErrDeletionPending = exit.New(exit.Blocked, "the deletion is not finished: another hep is using the history, "+
-	"so deleted text is still in its encrypted log file; run `hep history status` once that command ends")
+	"so deleted text is still in its encrypted log file; the next `hep history search` finishes it")
 
 // purgeWait is how long a deletion waits for readers of the history to end.
 const purgeWait = time.Second
@@ -77,15 +78,13 @@ func (s *Store) Purge() error {
 	}
 
 	// A search must not wait long for this; whoever comes next tries again.
-	if err = s.db.BusyTimeout(purgeWait); err != nil {
-		return err
-	}
+	patience, tired := s.patience, s.tired
+	s.patience = min(patience, purgeWait)
 
 	_, _, err = s.db.WALCheckpoint("main", sqlite3.CHECKPOINT_TRUNCATE)
 
-	if e := s.db.BusyTimeout(busyWait); e != nil {
-		return errors.Join(err, e)
-	}
+	// A reader in the way is no reason to wait for nothing else.
+	s.patience, s.tired = patience, tired
 
 	if errors.Is(err, sqlite3.BUSY) || errors.Is(err, sqlite3.LOCKED) {
 		return ErrDeletionPending
@@ -104,27 +103,59 @@ func (s *Store) Purge() error {
 	return s.run("DELETE FROM setting WHERE name=?", nil, purging)
 }
 
-// Excluded lists what the person left out.
+// Recorded is Excluded without the configuration: what was left out for good, by
+// every name that sessions were seen to use.
+func (s *Store) Recorded() (*Excluded, error) {
+	left := s.Left
+	s.Left = nil
+
+	defer func() { s.Left = left }()
+
+	return s.Excluded()
+}
+
+// Excluded lists what the person left out, here and in their configuration.
 func (s *Store) Excluded() (*Excluded, error) {
 	e := &Excluded{Projects: []string{}, Sessions: []string{}, Disk: s.Disk}
-	err := s.run("SELECT kind, value FROM excluded ORDER BY kind, value", func(row *sqlite3.Stmt) error {
-		if row.ColumnText(0) == "project" {
-			e.Projects = append(e.Projects, row.ColumnText(1))
-		} else {
-			e.Sessions = append(e.Sessions, row.ColumnText(1))
+	aliases := map[string][]string{}
+
+	err := s.run("SELECT kind, value, of FROM excluded ORDER BY kind DESC, value", func(row *sqlite3.Stmt) error {
+		switch value := row.ColumnText(1); row.ColumnText(0) {
+		case "project":
+			e.Projects = append(e.Projects, value)
+		case "session":
+			e.Sessions = append(e.Sessions, value)
+		default:
+			aliases[row.ColumnText(2)] = append(aliases[row.ColumnText(2)], value)
 		}
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return e, err
+	for _, names := range s.Left {
+		e.Projects = append(e.Projects, names...)
+	}
+
+	// An alias can have been found through another one.
+	for i := 0; i < len(e.Projects); i++ {
+		e.Projects = append(e.Projects, aliases[e.Projects[i]]...)
+		delete(aliases, e.Projects[i])
+	}
+
+	slices.Sort(e.Projects)
+	e.Projects = slices.Compact(e.Projects)
+
+	return e, nil
 }
 
 // exclude records what the person leaves out from now on.
 func (s *Store) exclude(left *Excluded) error {
 	for kind, values := range map[string][]string{"project": left.Projects, "session": left.Sessions} {
 		for _, value := range values {
-			if err := s.run("INSERT OR IGNORE INTO excluded VALUES(?,?)", nil, kind, value); err != nil {
+			if err := s.run("INSERT OR IGNORE INTO excluded(kind, value) VALUES(?,?)", nil, kind, value); err != nil {
 				return err
 			}
 		}
@@ -167,7 +198,7 @@ func (s *Store) Matching(left *Excluded, there []Session) (stored []int64, unrea
 			return nil, 0, err
 		}
 
-		names[sessions[i].name] = true
+		names[sessions[i].key()] = true
 
 		// Where its directories led is stored with it, so an unclear one today
 		// changes nothing.
@@ -182,7 +213,7 @@ func (s *Store) Matching(left *Excluded, there []Session) (stored []int64, unrea
 	}
 
 	for _, session := range there {
-		if names[session.ID] {
+		if names[session.key()] {
 			continue
 		}
 
@@ -198,6 +229,17 @@ func (s *Store) Matching(left *Excluded, there []Session) (stored []int64, unrea
 	}
 
 	return stored, unread, nil
+}
+
+// Hidden reports whether the session is stored for a profile that is not visible,
+// and for none that is.
+func (s *Store) Hidden(session string) (bool, error) {
+	condition, values := s.among("source")
+
+	n, err := s.number("SELECT count(*) > 0 AND count(*) FILTER (WHERE "+condition+")=0 FROM session WHERE name=?",
+		append(values, session)...)
+
+	return n > 0, err
 }
 
 // places are the directories a session works in, or did when it was read.
@@ -254,13 +296,18 @@ func (s *Store) Forget(left *Excluded, there []Session) (*Forgotten, error) {
 		}
 
 		// A copy forgotten with the rest is no copy any more.
-		return s.run("SELECT name FROM session ORDER BY name", func(row *sqlite3.Stmt) error {
-			if copies[row.ColumnText(0)] {
-				done.Copies = append(done.Copies, row.ColumnText(0))
-			}
+		condition, visible := s.among("source")
 
-			return nil
-		})
+		return s.run(
+			"SELECT DISTINCT name FROM session WHERE "+condition+" ORDER BY name",
+			func(row *sqlite3.Stmt) error {
+				if copies[row.ColumnText(0)] {
+					done.Copies = append(done.Copies, row.ColumnText(0))
+				}
+
+				return nil
+			},
+			visible...)
 	})
 
 	return done, err

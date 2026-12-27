@@ -73,7 +73,7 @@ const modelDirectory = "model"
 
 // ErrModelChanged is a model file that is not the one hep downloaded.
 var ErrModelChanged = exit.New(exit.Blocked,
-	"the model that hep history searches with is missing or was changed; download it again with `hep history setup`")
+	"the model that hep history searches with is missing or was changed; the next search downloads it again")
 
 // identity is a file as it was when its SHA-256 was checked. A later change,
 // also one of the same size, moves its change time, which programs can't set.

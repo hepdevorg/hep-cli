@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,8 +30,9 @@ type Progress struct {
 	Damaged int `json:"damaged_lines"`
 	// Unread counts sessions with new messages the refresh had no time for.
 	Unread int `json:"unread_sessions"`
-	// Unclear counts sessions that are not read because nobody can tell whether
-	// a directory of theirs is in a project that is left out.
+	// Unclear counts sessions that are not read because their file can't be, or
+	// because nobody can tell whether a directory of theirs is in a project that is
+	// left out.
 	Unclear int `json:"unclear_sessions"`
 	// Missing is whether omp's sessions could not be read, so that nothing was
 	// added or forgotten.
@@ -37,33 +41,52 @@ type Progress struct {
 	Pending int `json:"without_vectors"`
 }
 
-// Source is where the conversations come from.
+// Source is a profile of a harness and where its conversations are.
 type Source struct {
-	// Sessions is the sessions directory of the omp profile the person chose.
+	// ID is <harness>/<profile>.
+	ID string
+	// Sessions is its sessions directory.
 	Sessions string
+}
+
+// Sources are the profiles that are read.
+type Sources struct {
+	List []Source
+	// Sure is whether a profile that is not in List is left out or deleted, and
+	// not only out of reach: what it said is then forgotten.
+	Sure bool
+}
+
+func (f Sources) find(id string) *Source {
+	for i := range f.List {
+		if f.List[i].ID == id {
+			return &f.List[i]
+		}
+	}
+
+	return nil
 }
 
 // known is a session the history has.
 type known struct {
 	id             int64
-	name           string
+	source, name   string
 	path           string
 	size, modified int64
 	read           int64
 	tail           []byte
 }
 
+func (k *known) key() string { return k.source + "\x00" + k.name }
+
 // Read brings the words of the history up to date with the transcripts: it
 // forgets the sessions whose file is gone and adds what is new, which words
 // find at once. Vectors come after it (Embed). It reads at least one changed
 // session, and stops before the next once until is past; the zero time is no
 // limit.
-func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progress, error) {
-	files, err := transcripts(from.Sessions)
-	if err != nil {
-		return nil, err
-	}
-
+func (s *Store) Read(
+	ctx context.Context, from Sources, until time.Time, report func(done, all int),
+) (*Progress, error) {
 	sessions, err := s.sessions()
 	if err != nil {
 		return nil, err
@@ -79,70 +102,83 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 		byPath[sessions[i].path] = &sessions[i]
 	}
 
-	present := make(map[string]bool, len(files))
-	changed := make([]transcript, 0, len(files))
+	var (
+		done    = &Progress{}
+		present = make(map[string]bool, len(sessions))
+		away    = map[string]bool{}
+		unread  []string // the names of files that could not be read
+		changed []transcript
+	)
 
-	for _, file := range files {
-		if k := byPath[file.path]; k != nil {
-			present[k.name] = true
+	for _, source := range from.List {
+		files, err := transcripts(source)
+		if errors.Is(err, ErrSessions) {
+			away[source.ID] = true
 
-			if k.size != file.size || k.modified != file.modified {
-				changed = append(changed, file)
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		for _, file := range files {
+			if k := byPath[file.path]; k != nil && k.source == file.source {
+				present[k.key()] = true
+
+				if k.size != file.size || k.modified != file.modified {
+					changed = append(changed, file)
+				}
+
+				continue
 			}
 
-			continue
-		}
+			h, err := readHeader(file.path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				unread = append(unread, filepath.Base(file.path))
+				done.Unclear++
+			}
 
-		h, err := readHeader(file.path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+			if h == nil {
+				continue
+			}
 
-		if h == nil {
-			continue
-		}
+			// One that can't be told is told when it is read.
+			out, err := s.leavesOut(excluded, h.session(file.source))
+			if err != nil && !errors.Is(err, ErrUnclear) {
+				return nil, err
+			}
 
-		// One that can't be told is told when it is read.
-		out, err := s.leavesOut(excluded, h.session())
-		if err != nil && !errors.Is(err, ErrUnclear) {
-			return nil, err
-		}
+			if !out {
+				present[h.session(file.source).key()] = true // new, or moved here
 
-		if !out {
-			present[h.ID] = true // new, or moved here
-
-			changed = append(changed, file)
+				changed = append(changed, file)
+			}
 		}
 	}
 
-	done := &Progress{}
+	done.Missing = len(from.List) > 0 && len(away) == len(from.List)
 
 	for i := range sessions {
 		k := &sessions[i]
 
-		directories, err := s.places(k.id)
+		stays, err := s.stays(k, excluded, from)
 		if err != nil {
 			return nil, err
 		}
 
-		// A project left out can be reached by another name since. Where the
-		// directories led is stored with them.
-		out, err := s.leavesOut(excluded, Session{ID: k.name, Directories: directories})
-		if err != nil && !errors.Is(err, ErrUnclear) {
-			return nil, err
+		if source := from.find(k.source); stays && source != nil {
+			done.Missing = done.Missing || away[k.source]
+			// omp has a session's ID in the name of its file.
+			stays = away[k.source] || present[k.key()] || archived(source.Sessions, k.path) ||
+				slices.ContainsFunc(unread, func(name string) bool { return strings.Contains(name, k.name) })
 		}
 
-		if !out && (present[k.name] || archived(from.Sessions, k.path)) {
+		if stays {
 			continue
 		}
 
-		err = s.write(func() error {
-			messages, err := s.forgetSession(k.id)
-			done.Forgotten += messages
-
-			return err
-		})
-		if err != nil {
+		if err = s.forgetKnown(k, done); err != nil {
 			return nil, err
 		}
 	}
@@ -161,7 +197,11 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 			break
 		}
 
-		if err := s.readTranscript(file, until, done); err != nil {
+		if report != nil {
+			report(i, len(changed))
+		}
+
+		if err := s.readSteps(ctx, file, until, done); err != nil {
 			return nil, err
 		}
 	}
@@ -169,11 +209,106 @@ func (s *Store) Read(ctx context.Context, from Source, until time.Time) (*Progre
 	return done, nil
 }
 
+// readStep is how long one transaction reads: another hep that has something to
+// write or to delete waits no longer than this.
+const readStep = 200 * time.Millisecond
+
+// readSteps reads one transcript to its end, or until until.
+func (s *Store) readSteps(ctx context.Context, file transcript, until time.Time, done *Progress) error {
+	for {
+		pause := time.Now().Add(readStep)
+
+		last := !until.IsZero() && until.Before(pause)
+		if last {
+			pause = until
+		}
+
+		before := done.Unread
+
+		if err := s.readTranscript(ctx, file, pause, done); err != nil {
+			return err
+		}
+
+		if s.Check != nil {
+			s.Check()
+		}
+
+		if done.Unread == before || last {
+			return nil
+		}
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		done.Unread = before
+	}
+}
+
+// stays reports whether what is stored of a session may stay: it is not left
+// out, by whatever name, and neither is its profile. Where its directories led is
+// stored with them.
+func (s *Store) stays(k *known, excluded *Excluded, from Sources) (bool, error) {
+	if from.Sure && from.find(k.source) == nil {
+		return false, nil
+	}
+
+	directories, err := s.places(k.id)
+	if err != nil {
+		return false, err
+	}
+
+	out, err := s.leavesOut(excluded, Session{ID: k.name, Directories: directories})
+	if err != nil && !errors.Is(err, ErrUnclear) {
+		return false, err
+	}
+
+	return !out, nil
+}
+
+func (s *Store) forgetKnown(k *known, done *Progress) error {
+	return s.write(func() error {
+		messages, err := s.forgetSession(k.id)
+		done.Forgotten += messages
+
+		return err
+	})
+}
+
+// Enforce forgets what is left out by now, without reading anything new. It
+// reports how many messages that were.
+func (s *Store) Enforce(from Sources) (int, error) {
+	sessions, err := s.sessions()
+	if err != nil {
+		return 0, err
+	}
+
+	excluded, err := s.Excluded()
+	if err != nil {
+		return 0, err
+	}
+
+	done := &Progress{}
+
+	for i := range sessions {
+		stays, err := s.stays(&sessions[i], excluded, from)
+		if err == nil && !stays {
+			err = s.forgetKnown(&sessions[i], done)
+		}
+
+		if err != nil {
+			return done.Forgotten, err
+		}
+	}
+
+	return done.Forgotten, nil
+}
+
 func (s *Store) sessions() ([]known, error) {
 	var found []known
 
 	err := s.run(
-		"SELECT id, name, path, size, modified, read, tail FROM session",
+		"SELECT id, source, name, path, size, modified, read, tail FROM session",
 		func(row *sqlite3.Stmt) error {
 			found = append(found, scanKnown(row))
 
@@ -186,22 +321,36 @@ func (s *Store) sessions() ([]known, error) {
 
 func scanKnown(row *sqlite3.Stmt) known {
 	return known{
-		id: row.ColumnInt64(0), name: row.ColumnText(1), path: row.ColumnText(2), size: row.ColumnInt64(3),
-		modified: row.ColumnInt64(4), read: row.ColumnInt64(5), tail: row.ColumnBlob(6, nil),
+		id: row.ColumnInt64(0), source: row.ColumnText(1), name: row.ColumnText(2), path: row.ColumnText(3),
+		size: row.ColumnInt64(4), modified: row.ColumnInt64(5), read: row.ColumnInt64(6), tail: row.ColumnBlob(7, nil),
 	}
 }
 
-// readTranscript adds what is new in one transcript in one transaction: an
-// interruption leaves the session as it was. Past until it stops at the end of
+// pathless is err without the name of the file: the caller may be another
+// profile's.
+func pathless(err error) error {
+	if at, ok := errors.AsType[*fs.PathError](err); ok {
+		return fmt.Errorf("a conversation can't be read: %w", at.Err)
+	}
+
+	return err
+}
+
+// readTranscript adds what is new in one transcript in one transaction: a
+// failure leaves the session as it was. Past until it stops at the end of
 // a message, and the next refresh goes on from there.
-func (s *Store) readTranscript(file transcript, until time.Time, done *Progress) (err error) {
+func (s *Store) readTranscript(
+	ctx context.Context, file transcript, until time.Time, done *Progress,
+) (err error) {
 	h, err := readHeader(file.path)
 	if errors.Is(err, os.ErrNotExist) || h == nil && err == nil {
 		return nil // gone or being rewritten; the next refresh sees what became of it
 	}
 
 	if err != nil {
-		return err
+		done.Unclear++ // what is stored of it stays
+
+		return nil
 	}
 
 	input, err := os.Open(file.path)
@@ -210,10 +359,12 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 	}
 
 	if err != nil {
-		return err
+		done.Unclear++ // as above
+
+		return nil
 	}
 
-	defer func() { err = errors.Join(err, input.Close()) }()
+	defer func() { err = pathless(errors.Join(err, input.Close())) }()
 
 	step := Progress{}
 
@@ -227,7 +378,7 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 
 		// A session can come into a project that is left out, by a directory
 		// added to it: then what it said before goes too.
-		out, err := s.leavesOut(excluded, h.session())
+		out, err := s.leavesOut(excluded, h.session(file.source))
 		if errors.Is(err, ErrUnclear) {
 			step.Unclear++
 
@@ -239,7 +390,7 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 		}
 
 		if out {
-			step.Forgotten, err = s.forgetNamed(h.ID)
+			step.Forgotten, err = s.forgetNamed(file.source, h.ID)
 
 			return err
 		}
@@ -249,7 +400,7 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 			return err
 		}
 
-		return s.follow(k, file, input, until, &step)
+		return s.follow(ctx, k, file, input, until, &step)
 	})
 	if err == nil {
 		done.Added += step.Added
@@ -263,8 +414,8 @@ func (s *Store) readTranscript(file transcript, until time.Time, done *Progress)
 }
 
 // forgetNamed forgets the session with that name, if it is stored.
-func (s *Store) forgetNamed(name string) (messages int, err error) {
-	id, err := s.number("SELECT id FROM session WHERE name=?", name)
+func (s *Store) forgetNamed(source, name string) (messages int, err error) {
+	id, err := s.number("SELECT id FROM session WHERE source=? AND name=?", source, name)
 	if err != nil || id == 0 {
 		return 0, err
 	}
@@ -275,8 +426,15 @@ func (s *Store) forgetNamed(name string) (messages int, err error) {
 // sessionFor is the stored session of the header h, created when it is new. A
 // different session that had the same file before is gone.
 func (s *Store) sessionFor(h *header, file transcript, done *Progress) (*known, error) {
-	err := s.run(`INSERT INTO session(name, directory, path, size, modified, read, tail) VALUES(?1,?2,?3,0,0,0,x'')
-		ON CONFLICT(name) DO UPDATE SET directory=?2, path=?3`, nil, h.ID, h.Directory, file.path)
+	err := s.run(
+		`INSERT INTO session(source, name, directory, path, size, modified, read, tail) VALUES(?1,?2,?3,?4,0,0,0,x'')
+		ON CONFLICT(source, name) DO UPDATE SET directory=?3, path=?4`,
+		nil,
+		file.source,
+		h.ID,
+		h.Directory,
+		file.path,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +448,7 @@ func (s *Store) sessionFor(h *header, file transcript, done *Progress) (*known, 
 
 	for i := range sessions {
 		switch k := &sessions[i]; {
-		case k.name == h.ID:
+		case k.source == file.source && k.name == h.ID:
 			found = k
 		case k.path == file.path:
 			messages, err := s.forgetSession(k.id)
@@ -330,7 +488,9 @@ const titleLength = 256
 // follow reads on from where the last refresh ended. When what was there has
 // changed (omp rewrote the file), it reads all of it again and deletes what the
 // transcript no longer has.
-func (s *Store) follow(k *known, file transcript, input *os.File, until time.Time, done *Progress) error {
+func (s *Store) follow(
+	ctx context.Context, k *known, file transcript, input *os.File, until time.Time, done *Progress,
+) error {
 	tail, err := tailAt(input, k.read)
 	if err != nil {
 		return err
@@ -362,13 +522,19 @@ func (s *Store) follow(k *known, file transcript, input *os.File, until time.Tim
 	}
 
 	// A rewritten transcript is read whole, to know what is no longer in it.
-	stop := func() bool { return len(existing) == 0 && !until.IsZero() && time.Now().After(until) }
+	stop := func() bool {
+		return len(existing) == 0 && (ctx.Err() != nil || !until.IsZero() && time.Now().After(until))
+	}
 
 	if _, err = input.Seek(from, io.SeekStart); err != nil {
 		return err
 	}
 
 	end, damaged, whole, err := read(input, from, stop, func(t *statement) error {
+		if len(existing) > 0 && ctx.Err() != nil {
+			return ctx.Err() // nothing of this reading is kept
+		}
+
 		switch t.kind {
 		case KindReply:
 			asked, reply = t.text, ""

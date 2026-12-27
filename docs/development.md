@@ -53,7 +53,7 @@ race suite and release reproducibility without publishing anything. See
 
 `internal/history/embed` runs BAAI/bge-small-en-v1.5 in Go. Its tests compare tokens and vectors with
 Hugging Face's own code on a tiny random model in `testdata/`. A change to the package also needs a
-comparison with the real model (133 MB, downloaded by `hep history setup`), on amd64 and, through QEMU
+comparison with the real model (133 MB, downloaded after the first `hep history search`), on amd64 and, through QEMU
 as below, on arm64. So does another version of `golang.org/x/text`. Each run writes its own
 `testdata/compared.<architecture>.sha256`; commit both, or `TestComparedWithTheRealModel` fails. An emulated
 run counts, and the record says so:

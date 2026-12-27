@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -90,36 +89,6 @@ func TestHistoryForgetsAnUnreadSession(t *testing.T) {
 	); code != 3 ||
 		!strings.Contains(stderr, "nothing was forgotten") {
 		t.Errorf("forget of no session = %q, %d; want not_found", stderr, code)
-	}
-}
-
-// Regression: setup writes the exclusions after the history exists; interrupted
-// between them, the next setup reads what the person left out.
-func TestHistoryExclusionsComeWithTheYes(t *testing.T) {
-	c := newChat(t)
-	c.transcript("s1", header("s1", "/src/client"), person("a1", "client kumquat"))
-	c.transcript("s2", header("s2", "/src/shop"), person("a2", "shop kumquat"))
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	c.stderr = &interrupter{cancel, "Downloading the search model…"}
-	if _, _, code := c.runContext(ctx, "y\n", "setup", "--exclude-project", "/src/client"); code != 130 {
-		t.Fatalf("the setup ended in %d", code)
-	}
-
-	c.stderr = nil
-
-	if s := c.status(); !slices.Equal(s.Excluded.Projects, []string{"/src/client"}) {
-		t.Fatalf("after the interruption = %+v", s.Excluded)
-	}
-
-	if _, stderr, code := c.run("", "setup"); code != 0 {
-		t.Fatalf("setup again = %q, %d", stderr, code)
-	}
-
-	if got := c.search("kumquat").entries(); !slices.Equal(got, []string{"a2"}) {
-		t.Fatalf("a search lists %v", got)
 	}
 }
 
@@ -211,7 +180,7 @@ func TestHistoryOffAlwaysTakesTheKey(t *testing.T) {
 	if files, err := filepath.Glob(
 		filepath.Join(c.dir(), "history.db*"),
 	); err != nil || len(files) != 0 ||
-		c.status().SetUp {
+		c.status().On {
 		t.Fatalf("the history is still there: %v, %v", files, err)
 	}
 
@@ -222,6 +191,10 @@ func TestHistoryOffAlwaysTakesTheKey(t *testing.T) {
 	}
 
 	// A directory someone removed by hand leaves the key to off as well.
+	if _, stderr, code := c.run("y\n", "on"); code != 0 {
+		t.Fatalf("on = %q, %d", stderr, code)
+	}
+
 	c.setup()
 
 	if err := os.RemoveAll(c.dir()); err != nil {
@@ -603,35 +576,34 @@ func TestHistoryKeepsNoVectorOfAnotherModel(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	c.install()
+
 	changed := false
-	c.stderr = writerFunc(func(p []byte) (int, error) {
-		if !changed && bytes.Contains(p, []byte("Preparing the search by meaning…")) {
-			changed = true
-
-			file, err := os.OpenFile(weights, os.O_WRONLY, 0) //nolint:gosec // G304: the fixture's own file.
-			if err == nil {
-				_, err = file.WriteAt(bytes.Repeat([]byte{0x3f}, len(good)/2), int64(len(good)/2))
-				err = errors.Join(err, file.Close())
-			}
-
-			if err != nil {
-				t.Error(err)
-			}
+	c.prepared = func(int, int) {
+		if changed {
+			return
 		}
 
-		return len(p), nil
-	})
+		changed = true
 
-	_, stderr, code := c.run("y\n", "setup")
+		file, err := os.OpenFile(weights, os.O_WRONLY, 0) //nolint:gosec // G304: the fixture's own file.
+		if err == nil {
+			_, err = file.WriteAt(bytes.Repeat([]byte{0x3f}, len(good)/2), int64(len(good)/2))
+			err = errors.Join(err, file.Close())
+		}
+
+		if err != nil {
+			t.Error(err)
+		}
+	}
+
+	_, stderr, code := c.run("", "search", "kumquat")
 	if !changed || code != 6 || !strings.Contains(stderr, "missing or was changed") {
-		t.Fatalf("setup with a model changed meanwhile = %q, %d", stderr, code)
+		t.Fatalf("a search with a model changed meanwhile = %q, %d", stderr, code)
 	}
 
-	c.stderr = nil
-
-	if _, stderr, code = c.run("", "setup"); code != 0 {
-		t.Fatalf("setup again = %q, %d", stderr, code)
-	}
+	c.prepared = nil
+	c.setup()
 
 	mixed := c.sql("SELECT value FROM vector ORDER BY passage")
 

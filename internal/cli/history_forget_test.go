@@ -1,7 +1,6 @@
 package cli_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -114,7 +113,7 @@ func TestHistoryDeletionBlockedByAReader(t *testing.T) {
 
 // Regression: a session forgotten while another command is computing its
 // vectors gets them stored afterwards, with nothing left that would delete them.
-func TestHistoryForgetDuringSetup(t *testing.T) {
+func TestHistoryForgetDuringASearch(t *testing.T) {
 	c := newChat(t)
 	c.plain = true
 
@@ -126,21 +125,19 @@ func TestHistoryForgetDuringSetup(t *testing.T) {
 	c.transcript("s1", lines...)
 
 	forgotten := false
-	c.stderr = writerFunc(func(p []byte) (int, error) {
-		if !forgotten && bytes.Contains(p, []byte("Preparing the search by meaning…")) {
-			forgotten, c.stderr = true, nil
+	c.prepared = func(int, int) {
+		if !forgotten {
+			forgotten, c.prepared = true, nil
 
 			if _, stderr, code := c.run("", "forget", "--session", "s1", "--yes"); code != 0 {
-				t.Errorf("forget during the setup = %q, %d", stderr, code)
+				t.Errorf("forget during the first search = %q, %d", stderr, code)
 			}
 		}
-
-		return len(p), nil
-	})
+	}
 	c.setup()
 
 	if !forgotten {
-		t.Fatal("the setup never reached the vectors")
+		t.Fatal("the search never reached the vectors")
 	}
 
 	if rows := c.sql("SELECT passage FROM vector UNION ALL SELECT passage FROM pending"); len(rows) != 0 {
