@@ -435,6 +435,35 @@ func (c historyCommands) bind(dir, path string, before *history.Before, bound *h
 	return writeHistoryFile(dir+historyBoundFile, bound)
 }
 
+// noteChoice has a new history know the choice as the first version's did, should the
+// file beside it be lost.
+func (c historyCommands) noteChoice(store *history.Store, bound *historyBound) error {
+	if bound.Profile == "" && !bound.Unknown {
+		return nil
+	}
+
+	home, err := c.env.Source.Home()
+	if err != nil {
+		return err
+	}
+
+	from, err := historySources(home, nil)
+	if err != nil {
+		return err
+	}
+
+	// No profile has this name, so it stays unknown.
+	profile, sessions := "?", ""
+
+	for _, source := range from.List {
+		if source.ID == bound.Profile {
+			profile, sessions = strings.TrimPrefix(source.ID, "omp/"), source.Sessions
+		}
+	}
+
+	return errors.Join(store.Set("profile", profile), store.Set("sessions", sessions))
+}
+
 // chosen is the ID of the profile chosen before, when its conversations are where
 // they were then.
 func (c historyCommands) chosen(before *history.Before) (string, error) {
@@ -488,7 +517,7 @@ func (c historyCommands) rescue(
 		bound.Unknown = bound.Unknown || kept.Begun && bound.Config == ""
 	case err == nil:
 		kept.add(before.Projects, before.LeftSessions)
-		kept.Lost = false
+		kept.Lost, kept.Begun = false, true
 	case bound.Config != "" && unkept == nil && !kept.Lost:
 		// They have it.
 	case errors.Is(err, credentials.ErrUnavailable), history.Busy(err), path != usual:
@@ -497,7 +526,8 @@ func (c historyCommands) rescue(
 
 		return errors.Join(
 			exit.With(exit.Blocked, fmt.Errorf("hep history is off, but not deleted: only the history knows "+
-				"what you left out, and it can't be read now: %w; run `hep history off` again once it can", heldHistory(err))),
+				"what you left out, and it can't be read now: %w; run `hep history off` again once it can. If its key is gone for "+
+				"good, delete %s: hep then says what is lost", heldHistory(err), terminalText(dir))),
 			c.locked(func() error { return c.keep(kept) }),
 		)
 	default:

@@ -461,6 +461,44 @@ func TestHistoryOfTheFirstVersion(t *testing.T) {
 		}
 	})
 
+	t.Run("a history begun later knows the choice", func(t *testing.T) {
+		for name, lose := range map[string]func(c *chat){
+			"deleted": func(c *chat) {
+				if err := os.Remove(c.dir() + "-settings.json"); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"damaged, off and on": func(c *chat) {
+				c.write(c.dir()+"-settings.json", "{")
+				c.run("", "off", "--yes")
+				c.run("y\n", "on")
+			},
+		} {
+			c := old(t)
+			c.run("", "off", "--yes")
+			c.run("y\n", "on")
+			c.search("kumquat")
+			lose(c)
+
+			c.profile = "default"
+			if stdout, stderr, code := c.run(
+				"",
+				"search",
+				"kumquat",
+			); code != 6 || stdout != "" {
+				t.Errorf("%s: another profile's search = %q, %q, %d", name, stdout, stderr, code)
+			}
+
+			c.profile = "hep"
+			if found := c.search(
+				"kumquat",
+			); !slices.Equal(found.entries(), []string{"a2"}) ||
+				strings.Contains(c.inside(), "default kumquat") {
+				t.Errorf("%s: the chosen profile lists %v", name, found.entries())
+			}
+		}
+	})
+
 	t.Run("someone deletes what the history goes by", func(t *testing.T) {
 		c := old(t)
 		c.run("", "off", "--yes")

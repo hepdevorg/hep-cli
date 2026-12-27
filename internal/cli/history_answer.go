@@ -175,7 +175,7 @@ func (c historyCommands) begin(ctx context.Context) error {
 		return err
 	}
 
-	if err = store.Close(); err != nil {
+	if err = errors.Join(c.noteChoice(store, bound), store.Close()); err != nil {
 		return err
 	}
 

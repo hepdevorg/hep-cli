@@ -187,6 +187,18 @@ func TestHistoryOffNeverLosesWhatIsLeftOut(t *testing.T) {
 		c.safe("off without a key")
 	})
 
+	t.Run("the list is gone, and the history knows it", func(t *testing.T) {
+		c := leftOut(t)
+		remove(t, kept(c))
+		c.run("", "off", "--yes")
+
+		if _, stderr, code := c.run("y\n", "on"); code != 0 || strings.Contains(stderr, "is lost") {
+			t.Errorf("on = %q, %d; nothing is lost", stderr, code)
+		}
+
+		c.safe("off without the list, with the key")
+	})
+
 	t.Run("the list is gone, and something more is left out", func(t *testing.T) {
 		c := leftOut(t)
 		remove(t, kept(c))
