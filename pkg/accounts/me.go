@@ -29,9 +29,11 @@ const (
 const maxAnswer = 1 << 20
 
 // Error is an API refusal. Code is empty if the response had no problem code.
+// RetryAfter is set only by keyrequest, and 0 when the answer had none.
 type Error struct {
-	Status int
-	Code   string
+	Status     int
+	Code       string
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {

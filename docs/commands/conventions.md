@@ -50,7 +50,7 @@ hosts, set one variable per origin; each applies on top of the chosen `--env`:
 | Variable | Replaces |
 |---|---|
 | `HEP_ISSUER_URL` | the hepos issuer (sign-in) |
-| `HEP_ACCOUNTS_API_URL` | hepos Accounts API (`hep workspaces`) |
+| `HEP_ACCOUNTS_API_URL` | hepos Accounts API (`hep workspaces`, `hep key link`) |
 | `HEP_ACCOUNTS_CONSOLE_URL` | hepos Accounts console (where keys are made) |
 | `HEP_GATEWAY_URL` | hepos Gateway |
 | `HEP_GATEWAY_CONTROL_URL` | hepos Gateway API used for BYOK |
