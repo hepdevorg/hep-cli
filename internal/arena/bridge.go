@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -40,7 +41,7 @@ var (
 	errReplaced    = errors.New("this session joined again from another process, or was removed from Arena")
 )
 
-// operations is everything a harness may ask Arena for. The harness never sees
+// operations is everything a harness may ask Arena for, besides attachments. The harness never sees
 // the credentials, so it cannot call anything else.
 var operations = map[string]struct{ method, path string }{
 	"send":     {http.MethodPost, "/agent-api/message/send"},
@@ -63,6 +64,7 @@ type Bridge struct {
 	Renew func(context.Context, Session) error
 
 	out   io.Writer
+	files string
 	token atomic.Pointer[string]
 	conn  atomic.Pointer[websocket.Conn]
 }
@@ -120,7 +122,13 @@ type readyFrame struct {
 // Run serves the session until the harness leaves, someone stops the agent in
 // Arena or ctx ends, reconnecting after network failures. out must accept
 // concurrent writes, as os.Stdout does: each event is a single Write.
-func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) error {
+func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) (err error) {
+	// The files that people attach leave this computer with the session.
+	if b.files, err = os.MkdirTemp("", "hep-arena-*"); err != nil {
+		return fmt.Errorf("make a folder for attachments: %w", err)
+	}
+	defer os.RemoveAll(b.files) //nolint:errcheck // What stays behind is in the temporary folder.
+
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 
@@ -380,14 +388,7 @@ func (b *Bridge) serveCommands(ctx context.Context, in io.Reader, stop context.C
 func (b *Bridge) perform(ctx context.Context, c command) event {
 	result := event{Type: "result", ID: c.ID}
 
-	op, known := operations[c.Op]
-	if !known {
-		result.Error, result.Code = "unknown operation", "UNKNOWN_OPERATION"
-
-		return result
-	}
-
-	data, err := b.Client.agent(ctx, b.credentials(), op.method, op.path, c.Args)
+	data, err := b.ask(ctx, c)
 	if err != nil {
 		result.Error = err.Error()
 
@@ -402,6 +403,19 @@ func (b *Bridge) perform(ctx context.Context, c command) event {
 	result.OK, result.Data = true, data
 
 	return result
+}
+
+func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
+	if c.Op == "attachment" {
+		return b.attachment(ctx, c.Args)
+	}
+
+	op, known := operations[c.Op]
+	if !known {
+		return nil, &APIError{Message: "unknown operation", Code: "UNKNOWN_OPERATION"}
+	}
+
+	return b.Client.agent(ctx, b.credentials(), op.method, op.path, c.Args)
 }
 
 // activity shows what the session is doing. It is a hint, so a lost one is not
