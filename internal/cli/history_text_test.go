@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/hepdevorg/hep-cli/internal/history"
 )
 
 // Regression: a person's no at a terminal deletes anyway.
@@ -111,7 +108,7 @@ func TestHistoryTextSaysWhoAndWhat(t *testing.T) {
 		"kumquat",
 	); !strings.Contains(
 		stderr,
-		"hep: 1 session with new messages could not be read in time",
+		"hep: this answer is incomplete: 1 session with new messages is not read yet; search again to include them",
 	) {
 		t.Errorf("a search out of time says %q", stderr)
 	}
@@ -163,14 +160,14 @@ func TestHistoryQuotesEveryAnswerOfAForm(t *testing.T) {
 	}
 }
 
-// Regression: without omp's conversations, setup asks, keeps a key and downloads
-// the model, and only then fails.
-func TestHistorySetupWithoutOmp(t *testing.T) {
+// Regression: without omp's conversations, a search keeps a key and makes files,
+// and only then fails.
+func TestHistoryWithoutOmp(t *testing.T) {
 	c := newChat(t)
 
-	_, stderr, code := c.run("y\n", "setup")
-	if code != 6 || !strings.Contains(stderr, "no omp conversations") || strings.Contains(stderr, "Turn it on?") {
-		t.Fatalf("setup without omp = %q, %d; want it refused before the question", stderr, code)
+	_, stderr, code := c.run("", "search", "kumquat")
+	if code != 3 || !strings.Contains(stderr, "no conversations to read") {
+		t.Fatalf("search without omp = %q, %d", stderr, code)
 	}
 
 	if _, err := os.Stat(c.dir()); !errors.Is(err, os.ErrNotExist) || len(c.ring.secrets)+len(c.requests) != 0 {
@@ -180,28 +177,33 @@ func TestHistorySetupWithoutOmp(t *testing.T) {
 
 // Regression: a misspelled exclusion is accepted, and a client's project the
 // person wanted to leave out is read.
-func TestHistorySetupStopsAtAnUnknownExclusion(t *testing.T) {
+func TestHistoryRefusesAnUnknownExclusion(t *testing.T) {
 	c := newChat(t)
 	c.transcript("0190-one", header("0190-one", "/src/client-a/app"), person("a1", "client kumquat"))
 	c.transcript("0190-two", header("0190-two", "/src/shop"), person("a2", "shop kumquat"))
 
 	for _, wrong := range []struct{ flag, value, closest string }{
-		{"--exclude-project", "/src/client-a/ap", "/src/client-a/app, /src/shop"},
-		{"--exclude-project", "/src/client", "the closest known: "},
-		{"--exclude-session", "0190-tow", "0190-"},
+		{"--project", "/src/client-a/ap", "/src/client-a/app, /src/shop"},
+		{"--project", "/src/client", "the closest known: "},
+		{"--session", "0190-tow", "has a session with that ID"},
 	} {
-		_, stderr, code := c.run("y\n", "setup", "--exclude-project", "/src/shop", wrong.flag, wrong.value)
-		if code != 3 || !strings.Contains(stderr, wrong.closest) || !strings.Contains(stderr, "Nothing was set up") ||
-			strings.Contains(
+		_, stderr, code := c.run("", "forget", wrong.flag, wrong.value, "--yes")
+		if code != 3 || !strings.Contains(stderr, wrong.closest) ||
+			!strings.Contains(stderr, "nothing was forgotten") ||
+			strings.Contains(stderr, wrong.value+" ") ||
+			strings.Contains(stderr, wrong.value+";") {
+			t.Errorf(
+				"forget %s %s = %q, %d; want it stopped, naming the closest",
+				wrong.flag,
+				wrong.value,
 				stderr,
-				wrong.value+" ",
-			) || strings.Contains(stderr, wrong.value+";") || strings.Contains(stderr, "Turn it on?") {
-			t.Errorf("setup %s %s = %q, %d; want it stopped, naming the closest", wrong.flag, wrong.value, stderr, code)
+				code,
+			)
 		}
 	}
 
-	if c.status().SetUp || len(c.requests) != 0 {
-		t.Fatal("a stopped setup left something behind")
+	if c.status().Started {
+		t.Fatal("a refused exclusion left something behind")
 	}
 
 	c.setup("--exclude-project", "/src/client-a")
@@ -226,12 +228,9 @@ func TestHistoryLeavesOutAProjectBeforeItsFirstConversation(t *testing.T) {
 
 	c.transcript("s1", header("s1", "/src/shop"), person("a1", "shop kumquat"))
 
-	_, stderr, code := c.run("y\n", "setup", "--exclude-project", early)
-	if code != 0 || !strings.Contains(stderr, "early: no conversations yet; will never be read") {
-		t.Fatalf("setup without a project that has no conversations = %q, %d", stderr, code)
-	}
+	c.setup("--exclude-project", early)
 
-	if _, stderr, code = c.run("", "forget", "--project", link); code != 6 || strings.Contains(stderr, "delete") {
+	if _, stderr, code := c.run("", "forget", "--project", link); code != 6 || strings.Contains(stderr, "delete") {
 		t.Errorf("leaving out without a terminal or --yes = %q, %d; want it blocked", stderr, code)
 	}
 
@@ -301,87 +300,5 @@ func TestHistoryLeavesOutAProjectBeforeItsFirstConversation(t *testing.T) {
 
 	if inside := c.status(); inside.Sessions != 1 {
 		t.Errorf("the history holds %d sessions; want 1", inside.Sessions)
-	}
-}
-
-// Regression: when the download fails, a person sees Go's error alone, not that
-// their choices are kept and how to go on, and status says it is on; or a server
-// that stops sending holds the setup for good.
-func TestHistoryUnfinishedSetup(t *testing.T) {
-	c := newChat(t)
-	c.transcript("s1", header("s1", "/src/shop"), person("a1", "the kumquat ledger"))
-	c.model.Stall = 50 * time.Millisecond
-
-	for name, answer := range map[string]func(r *http.Request) (*http.Response, error){
-		"offline": func(*http.Request) (*http.Response, error) { return nil, errors.New("no such host") },
-		"the server stopped sending": func(r *http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusOK, Body: silent{r}, Request: r}, nil
-		},
-	} {
-		c.answer = answer
-
-		answers := ""
-		if !c.status().SetUp {
-			answers = "y\n"
-		}
-
-		_, stderr, code := c.run(answers, "setup")
-		if code != 1 || !strings.Contains(stderr, "Your choices are kept; run `hep history setup` again") ||
-			strings.Contains(stderr, "https://") || name != "offline" && !strings.Contains(stderr, name) {
-			t.Errorf("%s: setup = %q, %d; want what to do next", name, stderr, code)
-		}
-
-		if stdout, _, _ := c.run(
-			"",
-			"status",
-		); c.status().Finished ||
-			!strings.Contains(stdout, "is not finished: run `hep history setup` again") ||
-			strings.Contains(stdout, "is on") {
-			t.Errorf("%s: status = %q; want the setup unfinished", name, stdout)
-		}
-	}
-
-	c.answer = nil
-
-	if _, stderr, code := c.run("", "setup"); code != 0 {
-		t.Fatalf("finishing the setup = %q, %d", stderr, code)
-	}
-
-	if stdout, _, _ := c.run("", "status"); !c.status().Finished || !strings.HasPrefix(stdout, "hep history is on") {
-		t.Fatalf("status after the setup = %q", stdout)
-	}
-}
-
-// silent is a body that sends nothing until its request is given up.
-type silent struct{ request *http.Request }
-
-func (s silent) Read([]byte) (int, error) {
-	<-s.request.Context().Done()
-
-	return 0, s.request.Context().Err()
-}
-
-func (silent) Close() error { return nil }
-
-// Regression: the text a person says yes to wraps on a usual terminal, but for
-// the paths in it.
-func TestHistoryConsentFitsTheTerminal(t *testing.T) {
-	c := newChat(t)
-	c.model = history.BGESmall()
-
-	if err := os.MkdirAll(filepath.Join(c.home, transcripts), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	_, stderr, _ := c.run("n\n", "setup")
-	if !strings.Contains(stderr, "(134 MB)") {
-		t.Errorf("the consent has another size than status:\n%s", stderr)
-	}
-
-	text, _, _ := strings.Cut(stderr, "Turn it on?")
-	for line := range strings.Lines(text) {
-		if len(line) > 81 && !strings.Contains(line, c.home) {
-			t.Errorf("%d columns: %s", len(line)-1, line)
-		}
 	}
 }

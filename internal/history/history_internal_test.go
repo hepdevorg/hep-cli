@@ -24,7 +24,7 @@ func TestForgottenAfterListing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err := Create(t.Context(), filepath.Join(t.TempDir(), "history"), nil, nil, &Excluded{})
+	s, err := Create(t.Context(), filepath.Join(t.TempDir(), "history"), nil, &Excluded{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,22 +35,25 @@ func TestForgottenAfterListing(t *testing.T) {
 		}
 	}()
 
-	files, err := transcripts(sessions)
+	files, err := transcripts(testSource(sessions))
 	if err != nil || len(files) != 1 {
 		t.Fatalf("transcripts = %v, %v", files, err)
 	}
 
-	if _, err = s.Forget(&Excluded{Disk: OSDisk{}, Sessions: []string{"s1"}}, []Session{{ID: "s1"}}); err != nil {
+	if _, err = s.Forget(
+		&Excluded{Disk: OSDisk{}, Sessions: []string{"s1"}},
+		[]Session{{ID: "s1", Source: "omp/default"}},
+	); err != nil {
 		t.Fatal(err)
 	}
 
 	var done Progress
-	if err = s.readTranscript(files[0], time.Time{}, &done); err != nil || done.Added != 0 {
+	if err = s.readTranscript(t.Context(), files[0], time.Time{}, &done); err != nil || done.Added != 0 {
 		t.Fatalf("a forgotten session added %d messages, %v", done.Added, err)
 	}
 
-	if known, err := s.Known("s1"); err != nil || known {
-		t.Fatalf("the session is back: %t, %v", known, err)
+	if n, err := s.number("SELECT count(*) FROM session"); err != nil || n != 0 {
+		t.Fatalf("the session is back: %d, %v", n, err)
 	}
 }
 
@@ -84,3 +87,5 @@ func TestSplitCoversTheText(t *testing.T) {
 		}
 	}
 }
+
+func testSource(sessions string) Source { return Source{ID: "omp/default", Sessions: sessions} }

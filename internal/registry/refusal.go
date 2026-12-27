@@ -22,7 +22,11 @@ const (
 	stateRevoked  = "revoked"
 )
 
-const reviewRequired = "review_required"
+const (
+	reviewRequired = "review_required"
+	// seriousConcern's detail is the kind of thing the skill does.
+	seriousConcern = "serious_concern"
+)
 
 const (
 	maxRefusalBody  = 1 << 20
@@ -161,8 +165,16 @@ func (r *Refusal) awaitsReview() bool {
 	return slices.ContainsFunc(r.Reasons, func(reason Reason) bool {
 		return reason.Code == reviewRequired || reason.Code == "publisher_lookalike" ||
 			reason.Code == "repository_replaced" || reason.Code == "disposable_source" ||
-			reason.Code == "rejected_author" || reason.Code == "unmerged_source" || reason.Code == "repository_unreadable"
+			reason.Code == "rejected_author" || reason.Code == "unmerged_source" || reason.Code == "repository_unreadable" ||
+			reason.Code == seriousConcern || reason.Code == "advice_unavailable" || reason.Code == "too_large_to_read"
 	})
+}
+
+// BeingRead reports whether all it waits for is that the Registry's models
+// read it.
+func (r *Refusal) BeingRead() bool {
+	return r.State == statePending && len(r.Reasons) > 0 &&
+		!slices.ContainsFunc(r.Reasons, func(reason Reason) bool { return reason.Code != "advice_pending" })
 }
 
 // clauses are the reasons in words, each once.
@@ -205,6 +217,10 @@ func (r Reason) clause() string {
 	words, known := reasonWords[r.Code]
 	if !known {
 		words = reasonWord{text: "the reason is " + r.Code}
+	}
+
+	if r.Code == seriousConcern && r.Detail != "" {
+		words.text = "AI models found that it " + doesWords(r.Detail)
 	}
 
 	clause := words.text
@@ -300,6 +316,14 @@ var reasonWords = map[string]reasonWord{
 		text: "its security scan has not finished", hidePath: true,
 		next: "Run this command again when the scan has finished.",
 	},
+	"advice_pending": {
+		text: "AI models are still reading it", hidePath: true, next: "Run this command again in a few minutes.",
+	},
+	"advice_unavailable": {
+		text: "the AI models that read skills could not read it in time", hidePath: true,
+	},
+	seriousConcern:      {text: "AI models found something serious in it", hideDetail: true, hidePath: true},
+	"too_large_to_read": {text: "it is too large for AI models to read", hidePath: true},
 
 	// What an agent depends on.
 	"dependency_revoked":   {text: "something it depends on was revoked", next: askAdmin, hidePath: true},

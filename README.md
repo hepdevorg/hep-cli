@@ -90,7 +90,7 @@ Makes workspace content searchable while respecting who can read it.
 
 ## Your own agent conversations
 
-Ask why you decided something, and get what you said, word for word. `hep history setup` asks first, then keeps a private, encrypted, searchable copy of what you and your assistants said to each other in omp, on this computer only. No hepos account is needed. [History commands](docs/commands/history.md)
+Ask why you decided something, and get what you said, word for word. The first `hep history search` starts a private, encrypted, searchable copy of what you and your assistants said to each other in omp, on this computer only, and says what it reads and how to change or stop that. Each omp profile sees its own conversations. No setup and no hepos account are needed. [History commands](docs/commands/history.md)
 
 ## Commands
 

@@ -38,6 +38,31 @@ so join with a session you would let ask before it acts.
 The session never holds Arena's credentials. hep keeps them in a process beside it, and Arena revokes them
 when the session leaves.
 
+## Show an approval in a room
+
+```sh
+hep alpha arena notify approval --env qa --room design https://app.approvals.qa.hep.dev/proposals/new-layout
+```
+
+This posts a card with a screenshot of the proposed design, the proposal's title, where its review stands, its pull requests and a button that opens it
+in hepos Approvals, where people decide. The URL is the review link that `hep approvals propose` prints. Without a
+revision in it, the card shows the current one. The card does not change when somebody decides. Everyone in the room
+sees the screenshot, also people who cannot open the proposal. If hep cannot get it, it says so and posts the card without.
+
+## Let an app post to a room
+
+```sh
+hep alpha arena webhook create --env qa --room alerts --name Grafana > webhook-url.txt
+hep alpha arena webhook list --env qa
+hep alpha arena webhook delete --env qa ID
+```
+
+A webhook URL takes what a [Slack incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks)
+takes. In Grafana, add a contact point of type Slack and paste the URL as its Webhook URL.
+
+Whoever has the URL can post to that room, and Arena shows it only once, so `create` writes it to a file or a pipe and
+refuses a terminal. Delete the webhook to stop the URL working. Managing webhooks takes the right to manage channels.
+
 ## Settings
 
 `HEP_ARENA_URL` points hep at another Arena, for development. See

@@ -25,6 +25,8 @@ const fusion = 60
 
 // Turn is where a passage comes from.
 type Turn struct {
+	// Profile is the harness's profile it was said in: <harness>/<profile>.
+	Profile   string    `json:"profile"`
 	Session   string    `json:"session"`
 	Entry     string    `json:"turn"`
 	Time      time.Time `json:"time"`
@@ -101,6 +103,10 @@ func cosine(unit []float32, packed []byte) float32 {
 // each once, by its best passage. vector is the question's.
 func (s *Store) Search(question string, vector []float32) (hits []Hit, err error) {
 	err = s.snapshot(func() error {
+		if err := s.see(); err != nil {
+			return err
+		}
+
 		worded, err := s.byWords(question)
 		if err != nil {
 			return err
@@ -117,6 +123,37 @@ func (s *Store) Search(question string, vector []float32) (hits []Hit, err error
 	})
 
 	return hits, err
+}
+
+// see finds the visible passages, for the rankings to pass over all others.
+func (s *Store) see() error {
+	s.seen = nil
+
+	if s.Visible == nil {
+		return nil
+	}
+
+	last, err := s.number("SELECT coalesce(max(id),0) FROM passage")
+	if err != nil {
+		return err
+	}
+
+	s.seen = make([]uint64, last/64+1)
+	condition, values := s.among("s.source")
+
+	return s.run(
+		"SELECT p.id FROM session s JOIN turn t ON t.session=s.id JOIN passage p ON p.turn=t.id WHERE "+condition,
+		func(row *sqlite3.Stmt) error {
+			id := row.ColumnInt64(0)
+			s.seen[id/64] |= 1 << (id % 64)
+
+			return nil
+		},
+		values...)
+}
+
+func (s *Store) sees(id int64) bool {
+	return s.Visible == nil || id/64 < int64(len(s.seen)) && s.seen[id/64]&(1<<(id%64)) != 0
 }
 
 // located is a ranked passage, the best of its message.
@@ -137,6 +174,10 @@ var errFull = errors.New("enough messages")
 // take adds the next best passage unless its message is there already. It is
 // errFull once there are enough messages.
 func (s *Store) take(into *side, id int64) error {
+	if !s.sees(id) {
+		return nil
+	}
+
 	hit, text, err := s.passage(id)
 	if err != nil {
 		return err
@@ -155,6 +196,11 @@ func (s *Store) take(into *side, id int64) error {
 }
 
 func (s *Store) byMeaning(vector []float32) (*side, error) {
+	near := &side{seen: map[spoken]bool{}}
+	if vector == nil {
+		return near, nil
+	}
+
 	type scored struct {
 		id    int64
 		score float32
@@ -163,7 +209,9 @@ func (s *Store) byMeaning(vector []float32) (*side, error) {
 	var all []scored
 
 	err := s.run("SELECT passage, value FROM vector", func(row *sqlite3.Stmt) error {
-		all = append(all, scored{row.ColumnInt64(0), cosine(vector, row.ColumnRawBlob(1))})
+		if id := row.ColumnInt64(0); s.sees(id) {
+			all = append(all, scored{id, cosine(vector, row.ColumnRawBlob(1))})
+		}
 
 		return nil
 	})
@@ -175,8 +223,6 @@ func (s *Store) byMeaning(vector []float32) (*side, error) {
 		all,
 		func(a, b scored) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.id, b.id)) },
 	)
-
-	near := &side{seen: map[spoken]bool{}}
 
 	for _, passage := range all {
 		if err := s.take(near, passage.id); errors.Is(err, errFull) {
@@ -299,8 +345,10 @@ func (s *Store) original(hit *Hit) (*Hit, error) {
 		sessions int
 	)
 
+	condition, values := s.among("s.source")
+
 	err := s.run(`SELECT p.id FROM turn t JOIN session s ON s.id=t.session JOIN passage p ON p.turn=t.id
-		WHERE t.entry=? AND t.time=? AND t.part=? AND p.start=? ORDER BY s.name`, func(row *sqlite3.Stmt) error {
+		WHERE t.entry=? AND t.time=? AND t.part=? AND p.start=? AND `+condition+` ORDER BY s.name`, func(row *sqlite3.Stmt) error {
 		if sessions == 0 {
 			first = row.ColumnInt64(0)
 		}
@@ -308,7 +356,7 @@ func (s *Store) original(hit *Hit) (*Hit, error) {
 		sessions++
 
 		return nil
-	}, hit.Entry, hit.Time.UnixMilli(), hit.part, hit.start)
+	}, append([]any{hit.Entry, hit.Time.UnixMilli(), hit.part, hit.start}, values...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -332,10 +380,16 @@ func (s *Store) passage(id int64) (*Hit, string, error) {
 	)
 
 	err := s.run(
-		`SELECT s.name, t.entry, t.time, s.directory, t.kind, t.id, t.session, t.position, p.question, p.text, t.part, p.start
+		`SELECT s.name, t.entry, t.time, s.directory, t.kind, t.id, t.session, t.position, p.question, p.text, t.part, p.start, s.source
 		FROM passage p JOIN turn t ON t.id=p.turn JOIN session s ON s.id=t.session WHERE p.id=?`,
 		func(row *sqlite3.Stmt) error {
+			// One of another profile is no passage to who asks.
+			if s.Visible != nil && !slices.Contains(s.Visible, row.ColumnText(12)) {
+				return nil
+			}
+
 			hit = &Hit{Number: id, Turn: Turn{
+				Profile:   row.ColumnText(12),
 				Session:   row.ColumnText(0),
 				Entry:     row.ColumnText(1),
 				Time:      time.UnixMilli(row.ColumnInt64(2)).UTC(),

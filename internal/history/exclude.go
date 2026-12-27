@@ -50,7 +50,7 @@ type Excluded struct {
 
 type verdict struct {
 	out   bool
-	alias string
+	alias alias
 	err   error
 }
 
@@ -82,11 +82,11 @@ func (e *Excluded) LeavesOut(directory string) (bool, error) {
 }
 
 // leavesOut is LeavesOut, looked up once for each directory. When only the disk
-// could tell that directory is in a project, alias is the project's name as
+// could tell that directory is in a project, other is the project's name as
 // directory has it.
-func (e *Excluded) leavesOut(directory string) (out bool, alias string, err error) {
+func (e *Excluded) leavesOut(directory string) (out bool, other alias, err error) {
 	if len(e.Projects) == 0 {
-		return false, "", nil
+		return false, alias{}, nil
 	}
 
 	if len(e.led) < len(e.Projects) {
@@ -101,6 +101,9 @@ func (e *Excluded) leavesOut(directory string) (out bool, alias string, err erro
 
 	return v.out, v.alias, v.err
 }
+
+// alias is another name for the project of.
+type alias struct{ name, of string }
 
 // lookUp finds where the projects lead.
 func (e *Excluded) lookUp() {
@@ -129,7 +132,7 @@ func (e *Excluded) lookUp() {
 }
 
 // tell is leavesOut for a directory that was not looked up yet.
-func (e *Excluded) tell(directory string) (out bool, alias string, err error) {
+func (e *Excluded) tell(directory string) (out bool, other alias, err error) {
 	named := func(name string) bool {
 		return slices.ContainsFunc(e.led, func(p led) bool {
 			return slices.ContainsFunc(p.names, func(project string) bool { return within(name, project) })
@@ -137,44 +140,44 @@ func (e *Excluded) tell(directory string) (out bool, alias string, err error) {
 	}
 
 	if named(directory) {
-		return true, "", nil
+		return true, alias{}, nil
 	}
 
 	target, _, err := follow(e.Disk, directory)
 	if err != nil {
-		return false, "", err
+		return false, alias{}, err
 	}
 
 	if named(target) {
-		return true, "", nil
+		return true, alias{}, nil
 	}
 
 	for _, name := range slices.Compact([]string{directory, target}) {
-		if alias = e.alias(name); alias != "" {
-			return true, alias, nil
+		if other = e.alias(name); other.name != "" {
+			return true, other, nil
 		}
 	}
 
-	return false, "", nil
+	return false, alias{}, nil
 }
 
 // alias is the name that directory has for a project it is in, by the identity of
 // a directory on its way; "" when it is in none. What does not exist has no
 // identity, and is compared by name.
-func (e *Excluded) alias(directory string) string {
+func (e *Excluded) alias(directory string) alias {
 	for above := directory; ; above = filepath.Dir(above) {
 		if info, err := e.Disk.Stat(above); err == nil {
 			rest := filepath.Join("/", strings.TrimPrefix(directory, above))
 
 			for _, p := range e.led {
 				if p.info != nil && os.SameFile(p.info, info) && within(rest, filepath.Join("/", p.rest)) {
-					return filepath.Join(above, p.rest)
+					return alias{filepath.Join(above, p.rest), p.names[0]}
 				}
 			}
 		}
 
 		if above == filepath.Dir(above) {
-			return ""
+			return alias{}
 		}
 	}
 }
@@ -199,38 +202,38 @@ func (e *Excluded) LeavesOutSession(s Session) (bool, error) {
 	return out, err
 }
 
-func (e *Excluded) leavesOutSession(s Session) (out bool, alias string, err error) {
+func (e *Excluded) leavesOutSession(s Session) (out bool, other alias, err error) {
 	if slices.Contains(e.Sessions, s.ID) {
-		return true, "", nil
+		return true, alias{}, nil
 	}
 
 	for _, directory := range s.Directories {
-		out, alias, e := e.leavesOut(directory)
+		out, other, e := e.leavesOut(directory)
 		if out {
-			return true, alias, nil
+			return true, other, nil
 		}
 
 		err = errors.Join(err, e)
 	}
 
 	if err != nil {
-		return false, "", ErrUnclear
+		return false, alias{}, ErrUnclear
 	}
 
-	return false, "", nil
+	return false, alias{}, nil
 }
 
 // leavesOut is e.LeavesOutSession. A name for a project that only the disk could
 // tell is recorded: it still counts when the directory is deleted.
 func (s *Store) leavesOut(e *Excluded, session Session) (bool, error) {
-	out, alias, err := e.leavesOutSession(session)
-	if err != nil || alias == "" {
+	out, other, err := e.leavesOutSession(session)
+	if err != nil || other.name == "" {
 		return out, err
 	}
 
-	e.Projects = append(e.Projects, alias)
+	e.Projects = append(e.Projects, other.name)
 
-	return out, s.exclude(&Excluded{Projects: []string{alias}})
+	return out, s.run("INSERT OR IGNORE INTO excluded VALUES('alias',?,?)", nil, other.name, other.of)
 }
 
 // Names are the names sessions can record for the directory path, as the disk

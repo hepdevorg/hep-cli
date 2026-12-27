@@ -137,13 +137,19 @@ func (c Client) agent(
 }
 
 func (c Client) do(ctx context.Context, method, path, token, agentID string, body []byte) (json.RawMessage, error) {
+	return c.send(ctx, method, path, token, agentID, "application/json", body)
+}
+
+func (c Client) send(
+	ctx context.Context, method, path, token, agentID, contentType string, body []byte,
+) (json.RawMessage, error) {
 	request, err := http.NewRequestWithContext(ctx, method, c.Origin+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build a request for Arena: %w", err)
 	}
 
 	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Type", contentType)
 
 	if agentID != "" {
 		request.Header.Set("X-Agent-Id", agentID)

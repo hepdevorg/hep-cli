@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -98,12 +101,19 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		Remedy:     "check hepos Registry access with `hep workspaces list --env " + run.profile.Name + "`",
 	}
 
-	bundle, err := client.ResolveBundle(ctx, repo, kind, options.name)
+	bundle, err := resolveOnceRead(ctx, run, client, repo, kind, options.name)
 	if err != nil {
 		return err
 	}
 
-	if err = showIdentity(run.errOut(), bundle.Identity(), "github.com/"+repo, kind, options.name); err != nil {
+	if err = showIdentity(
+		run.errOut(),
+		bundle.Identity(),
+		bundle.Advice(),
+		"github.com/"+repo,
+		kind,
+		options.name,
+	); err != nil {
 		return err
 	}
 
@@ -141,7 +151,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	if jsonOutput(cmd) {
 		return printJSON(cmd, nativeRegistryResult{
 			Kind: kind, Name: options.name, Commit: bundle.Commit(), Path: path, Changed: changed,
-			Identity: bundle.Identity(),
+			Identity: bundle.Identity(), Advice: bundle.Advice(),
 		})
 	}
 
@@ -155,15 +165,57 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	return err
 }
 
-// showIdentity says who published the artifact and what the Registry noticed
-// about its source, on stderr, before anything is installed: also with --yes,
+// hep asks readingTries times, readingPause apart, for a new skill the
+// Registry's models are still reading, which rarely takes them a minute.
+const (
+	readingTries = 36
+	readingPause = 5 * time.Second
+)
+
+// resolveOnceRead is ResolveBundle that waits, saying so, while AI models read
+// a new skill for the Registry, instead of failing.
+func resolveOnceRead(
+	ctx context.Context, run *gatewayRun, client *registry.Client, repo, kind, name string,
+) (*registry.Bundle, error) {
+	for try := 1; ; try++ {
+		bundle, err := client.ResolveBundle(ctx, repo, kind, name)
+
+		refusal, refused := errors.AsType[*registry.Refusal](err)
+		if !refused || !refusal.BeingRead() || try == readingTries {
+			return bundle, err
+		}
+
+		if try == 1 {
+			fmt.Fprintf(run.errOut(), "hep: The %s %s is new to hepos Registry, and AI models are reading it. "+
+				"This usually takes less than a minute.\n", kind, name)
+		}
+
+		if err = run.service.Sleep(ctx, readingPause); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// showIdentity says who published the artifact, what the Registry noticed about
+// its source, and what two AI models found that it does, on stderr, before anything is installed: also with --yes,
 // where it is all a person or an agent gets to see.
-func showIdentity(w io.Writer, identity *registry.Identity, repo, kind, name string) error {
-	if identity == nil {
+func showIdentity(
+	w io.Writer, identity *registry.Identity, advice *registry.Advice, repo, kind, name string,
+) error {
+	var lines []string
+
+	if identity != nil {
+		lines = append([]string{identity.PublishedBy(repo)}, identity.Notices(repo, kind, name)...)
+	}
+
+	if advice != nil {
+		lines = append(lines, advice.Notices()...)
+	}
+
+	if len(lines) == 0 {
 		return nil
 	}
 
-	lines := append([]string{identity.PublishedBy(repo)}, identity.Notices(repo, kind, name)...)
 	_, err := fmt.Fprintln(w, strings.Join(lines, "\n"))
 
 	return err
@@ -176,4 +228,5 @@ type nativeRegistryResult struct {
 	Path     string             `json:"path"`
 	Changed  bool               `json:"changed"`
 	Identity *registry.Identity `json:"identity,omitempty"`
+	Advice   *registry.Advice   `json:"advice,omitempty"`
 }
