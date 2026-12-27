@@ -88,6 +88,18 @@ place in words, in `hep approvals answers` too:
 1. On the button “Track your order” (after, desktop, light, at 412,380, button.track): Make it blue
 ```
 
+Then say on the page what you did about each note, or ask about one you can't act on. The person sees
+each reply where they pointed, and can answer it there:
+
+```sh
+hep approvals reply checkout-redesign --done <answer ID>:1='It is blue now.' \
+  --ask <answer ID>:2='Between the rows, or a wider box?'
+```
+
+`hep approvals answers` shows the answer's ID; the number is the note's. Propose the new revision
+first: replies go on the current one. A question alone needs no new revision, and replying again to a
+note replaces the reply.
+
 To ask reviewers to **choose a design**, start each one with `--option` and its letter. The flags after
 it describe it: `--label` and `--after`, and optionally `--description` and `--mockup-after`. Keep
 `--before` and optionally `--mockup-before` for the common starting point:

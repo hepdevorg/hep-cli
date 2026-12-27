@@ -86,7 +86,8 @@ func TestChromeSaysWhatIsWhere(t *testing.T) {
 
 // TestMockupHelper catches a mockup a person can't point at inside the
 // review's sandbox, a click that both points and presses, and a helper that
-// speaks (or takes clicks) before the review asks.
+// speaks (or takes clicks) before the review asks. Also a reply shown where
+// its button was instead of where it is.
 func TestMockupHelper(t *testing.T) {
 	t.Parallel()
 
@@ -139,10 +140,16 @@ func TestMockupHelper(t *testing.T) {
 					frame.postMessage({hep: "point", v: 1, on: true, pins: []}, "*");
 					frame.postMessage("press", "*");
 					const {pointed} = await until((it) => it.pointed);
+					frame.postMessage({hep: "point", v: 1, on: true, show: "b", pins: [
+						{key: "a", number: 1, x: 5, y: 5, sent: true},
+						{key: "b", number: 2, x: 5, y: 2500, sent: true, reply: "done",
+							part: {role: "button", name: "Keep", mark: "button#save"}},
+					]}, "*");
+					const shown = await until((it) => it.pin);
 					said.length = 0;
 					frame.postMessage("count", "*");
 					const {pressed} = await until((it) => "pressed" in it);
-					await fetch("/report?" + new URLSearchParams({quiet, pressed, pointed: JSON.stringify(pointed)}));
+					await fetch("/report?" + new URLSearchParams({quiet, pressed, shown: JSON.stringify(shown), pointed: JSON.stringify(pointed)}));
 				})();</script>`)
 		default:
 			http.NotFound(w, r)
@@ -174,6 +181,18 @@ func TestMockupHelper(t *testing.T) {
 			pointed.Part.X != 10 || pointed.Part.Y != 520 || pointed.Part.Width != 100 || pointed.Part.Height != 40 ||
 			pointed.Part.Role != "button" || pointed.Part.Name != "Save" || pointed.Part.Mark != "button#save" {
 			t.Errorf("pointed at %s", got.Get("pointed"))
+		}
+
+		// The note was left on "Keep", since renamed and moved: its pin is on
+		// the button now, scrolled into view.
+		var shown struct {
+			Pin       string
+			Left, Top float64
+		}
+
+		if err := sonic.UnmarshalString(got.Get("shown"), &shown); err != nil || shown.Pin != "b" || shown.Left != 98 ||
+			shown.Top < 100 || shown.Top > 300 {
+			t.Errorf("the replied note shows at %s, %v", got.Get("shown"), err)
 		}
 
 		if got.Get("quiet") != "true" || got.Get("pressed") != "1" {
