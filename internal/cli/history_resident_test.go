@@ -1149,6 +1149,12 @@ func TestHistoryAnswersBesideAHungProcess(t *testing.T) {
 func (m *machine) hang(held string) int {
 	m.t.Helper()
 
+	eventually(m.t, "it has nothing else to do", func() bool {
+		stdout, _, _ := m.hep("status")
+
+		return strings.Contains(stdout, "it does: nothing")
+	})
+
 	pid := m.pid()
 
 	m.program.Hang, m.program.Wait, m.program.Patience = held, 200, 300

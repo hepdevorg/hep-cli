@@ -136,12 +136,18 @@ func (c historyCommands) begin(ctx context.Context) error {
 
 	// From the first moment there is a file of what is left out, and the history
 	// goes by this command's history.yaml.
+	kept.Begun = true
 	if err = c.keep(kept); err != nil {
 		return err
 	}
 
 	if bound.Config == "" {
-		if err = c.bind(dir, path, &history.Before{}, bound); err != nil {
+		before := &history.Before{}
+		if bound.Unknown {
+			before = nil
+		}
+
+		if err = c.bind(dir, path, before, bound); err != nil {
 			return err
 		}
 	}

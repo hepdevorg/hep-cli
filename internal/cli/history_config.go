@@ -56,6 +56,8 @@ type historyPolicy struct {
 // must not depend on a key, a credential store or a variable to know them.
 type historyKept struct {
 	Off bool `json:"off"`
+	// Begun is whether there was a history, and so a file of what it goes by.
+	Begun bool `json:"begun,omitempty"`
 	// Lost is whether they could not be read when the history was deleted. Nothing is
 	// read then until a person says so.
 	Lost     bool     `json:"lost,omitempty"`
@@ -252,7 +254,8 @@ func (c historyCommands) policy(ctx context.Context) (*historyPolicy, error) {
 		return nil, err
 	}
 
-	if begun && bound.Config == "" {
+	// Also what someone deleted since: a list begun anew would lack the rest.
+	if _, err = os.Lstat(dir + historyKeptFile); begun && (bound.Config == "" || errors.Is(err, fs.ErrNotExist)) {
 		if err = c.carry(ctx, dir, path, bound); err != nil {
 			return nil, err // The next command tries again.
 		}
@@ -325,6 +328,7 @@ func (c historyCommands) carry(ctx context.Context, dir, path string, bound *his
 	}
 
 	kept.add(before.Projects, before.LeftSessions)
+	kept.Begun = true
 
 	if err = c.keep(kept); err != nil {
 		return err
@@ -426,6 +430,7 @@ func (c historyCommands) rescue(
 	switch {
 	case !found:
 		kept.Lost = kept.Lost || unkept != nil // Nobody knows it any more.
+		bound.Unknown = bound.Unknown || kept.Begun && bound.Config == ""
 	case err == nil:
 		kept.add(before.Projects, before.LeftSessions)
 		kept.Lost = false
@@ -444,9 +449,11 @@ func (c historyCommands) rescue(
 		kept.Lost = true
 	}
 
-	if bound.Config != "" || !found && unbound == nil {
+	if bound.Config != "" || !found && unbound == nil && !bound.Unknown {
 		return nil
 	}
+
+	kept.Begun = true
 
 	return c.bind(dir, path, before, bound)
 }
@@ -555,13 +562,18 @@ func (c historyCommands) bound(path string) (*historyBound, error) {
 		return nil, errHistoryLost
 	}
 
-	// Someone deleted the history, and what was left out with it.
-	if bound.Config != "" {
-		_, keptErr := os.Lstat(dir + historyKeptFile)
-		if found, err := history.Exists(dir); err != nil || !found && errors.Is(keptErr, fs.ErrNotExist) {
-			return nil, errors.Join(err, errHistoryLost)
-		}
+	found, err := history.Exists(dir)
+	if err != nil {
+		return nil, err
 	}
+
+	// Someone deleted the history, and what was left out with it.
+	if !found && bound.Config != "" && !kept.Begun {
+		return nil, errHistoryLost
+	}
+
+	// Or what it goes by, which could be the profile chosen before.
+	bound.Unknown = bound.Unknown || !found && bound.Config == "" && kept.Begun
 
 	if bound.Config != "" && bound.Config != path {
 		return nil, errHistoryOther

@@ -37,6 +37,11 @@ func hangHolding(home string) {
 
 	lock, path := historyLocks[program.Hang], filepath.Join(home, ".local/share/hep/history/history.db")
 
+	// Its last connection may still be closing: only the lock asked for is to be held.
+	if err == nil {
+		err = locking(path, historyLocks["the end"], func(file *os.File) error { return file.Close() })
+	}
+
 	if lock.Len > 0 && lock.Start < 1000 {
 		// The -shm is there while someone has the database open.
 		db, e := sqlite3.Open("file:" + path)
@@ -52,10 +57,7 @@ func hangHolding(home string) {
 	}
 
 	if err == nil && lock.Len > 0 {
-		var file *os.File
-		if file, err = os.OpenFile(path, os.O_RDWR, 0); err == nil { //nolint:gosec // G304: the test's own file.
-			err = unix.FcntlFlock(file.Fd(), unix.F_OFD_SETLKW, &lock)
-		}
+		err = locking(path, lock, func(*os.File) error { return nil })
 	}
 
 	if err != nil {
@@ -63,4 +65,18 @@ func hangHolding(home string) {
 	}
 
 	unix.Kill(os.Getpid(), unix.SIGSTOP) //nolint:errcheck,gosec // The test sees that it did not stop.
+}
+
+// locking waits for a lock of the file path and calls then, which has it.
+func locking(path string, lock unix.Flock_t, then func(*os.File) error) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // G304: the test's own file.
+	if err != nil {
+		return err
+	}
+
+	if err = unix.FcntlFlock(file.Fd(), unix.F_OFD_SETLKW, &lock); err != nil {
+		return err
+	}
+
+	return then(file)
 }

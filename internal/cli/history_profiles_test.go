@@ -461,6 +461,21 @@ func TestHistoryOfTheFirstVersion(t *testing.T) {
 		}
 	})
 
+	t.Run("someone deletes what the history goes by", func(t *testing.T) {
+		c := old(t)
+		c.run("", "off", "--yes")
+
+		if err := os.Remove(c.dir() + "-settings.json"); err != nil {
+			t.Fatal(err)
+		}
+
+		c.run("y\n", "on")
+
+		if stdout, stderr, code := c.run("", "search", "kumquat"); code != 6 || stdout != "" {
+			t.Errorf("a search = %q, %q, %d; want nothing read", stdout, stderr, code)
+		}
+	})
+
 	t.Run("a choice that is lost stays unknown", func(t *testing.T) {
 		c := old(t)
 		c.sql("UPDATE setting SET value='/elsewhere/sessions' WHERE name='sessions'")

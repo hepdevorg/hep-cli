@@ -250,10 +250,13 @@ found, and where the background process keeps its files. `history.lock` is empty
 
 ## What protects it
 
-Everything is in one encrypted file, `~/.local/share/hep/history/history.db` (or under
+Your conversations are in one encrypted file, `~/.local/share/hep/history/history.db` (or under
 `$XDG_DATA_HOME`), readable only by you. It is data, not a cache that a cleaner may empty or configuration that you may
 sync. Its random key is in the
 [OS credential store](conventions.md#credentials), or in a private file where there is none.
+
+What you left out, the projects hep has found and what else the history goes by are in plain files beside it, readable only
+by you.
 
 - **It protects** a copy of the file: a backup, a synced folder, a lost disk without the key.
 - **It doesn't protect** against programs that run as you, agents included. They can run `hep history`, and

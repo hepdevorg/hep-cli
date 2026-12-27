@@ -389,6 +389,12 @@ func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
 		bound = &historyBound{}
 	}
 
+	// A history has that file from its start. Without it nothing says that nothing
+	// was left out.
+	if !kept.Begun && unkept == nil && (bound.Config != "" || unbound != nil) {
+		unkept = errHistoryLost
+	}
+
 	_, err = os.Lstat(dir)
 	gone := errors.Is(err, fs.ErrNotExist)
 
@@ -484,6 +490,25 @@ func (c historyCommands) remove(dir string, gone bool) error {
 	}
 }
 
+// lost is whether nobody knows any more what was left out: a history that is still
+// there does.
+func (c historyCommands) lost() (bool, error) {
+	dir, err := c.dir()
+	if err != nil {
+		return false, err
+	}
+
+	found, err := history.Exists(dir)
+	if err != nil || found {
+		return false, err
+	}
+
+	kept, bound := &historyKept{}, &historyBound{}
+	err = errors.Join(readHistoryFile(dir+historyKeptFile, kept), readHistoryFile(dir+historyBoundFile, bound))
+
+	return kept.Lost || bound.Config != "" && !kept.Begun, err
+}
+
 // allow undoes `off`, and has the history go by the history.yaml in path. What is
 // lost stays lost: the person was told.
 func (c historyCommands) allow(ctx context.Context, path string) error {
@@ -514,6 +539,9 @@ func (c historyCommands) allow(ctx context.Context, path string) error {
 		}
 	}
 
+	// Someone deleted what it went by, which could be the profile chosen before.
+	bound.Unknown = bound.Unknown || kept.Begun && bound.Config == ""
+
 	if bound.State == "" {
 		if bound.State, err = c.stateDir(); err != nil {
 			return err
@@ -525,7 +553,7 @@ func (c historyCommands) allow(ctx context.Context, path string) error {
 		return err
 	}
 
-	kept.Off, kept.Lost = false, false
+	kept.Off, kept.Lost, kept.Begun = false, false, true
 
 	return c.keep(kept)
 }
@@ -564,7 +592,12 @@ func (c historyCommands) on() *cobra.Command {
 					return e
 				}
 
-				if kept, e := c.kept(); e == nil && kept.Lost || errors.Is(err, errHistoryLost) {
+				lost, e := c.lost()
+				if e != nil {
+					return e
+				}
+
+				if lost {
 					fmt.Fprintf(
 						cmd.ErrOrStderr(),
 						"hep: what you had left out with `hep history forget` is lost, and is read again "+

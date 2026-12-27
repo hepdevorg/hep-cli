@@ -141,6 +141,41 @@ func TestHistoryOffNeverLosesWhatIsLeftOut(t *testing.T) {
 		c.safe("off with the key again")
 	})
 
+	t.Run("the list is gone, and the key is out of reach", func(t *testing.T) {
+		c := leftOut(t)
+		remove(t, kept(c))
+
+		if err := os.Rename(keys(c), keys(c)+".away"); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, stderr, code := c.run("", "off", "--yes"); code != 6 || !strings.Contains(stderr, "not deleted") {
+			t.Errorf("off = %q, %d; want it off and not deleted", stderr, code)
+		}
+
+		if err := os.Rename(keys(c)+".away", keys(c)); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, stderr, code := c.run("y\n", "on"); code != 0 || strings.Contains(stderr, "is lost") {
+			t.Errorf("on = %q, %d; the history still knows it", stderr, code)
+		}
+
+		c.safe("off without the list")
+	})
+
+	t.Run("the list is gone, and something more is left out", func(t *testing.T) {
+		c := leftOut(t)
+		remove(t, kept(c))
+
+		if _, stderr, code := c.run("", "forget", "--session", "s-shop", "--yes"); code != 0 {
+			t.Fatalf("forget = %q, %d", stderr, code)
+		}
+
+		c.run("", "off", "--yes")
+		c.safe("forget and off")
+	})
+
 	t.Run("a damaged file, and the key is out of reach", func(t *testing.T) {
 		c := leftOut(t)
 		c.write(kept(c), "{")
@@ -186,6 +221,20 @@ func TestHistoryOffNeverLosesWhatIsLeftOut(t *testing.T) {
 
 	t.Run("it is lost", func(t *testing.T) {
 		for name, lose := range map[string]func(c *chat){
+			"with the directory, before off": func(c *chat) {
+				remove(t, c.dir(), kept(c))
+				c.run("", "off", "--yes")
+			},
+			"between two times off": func(c *chat) {
+				c.run("", "off", "--yes")
+				remove(t, kept(c))
+				c.run("", "off", "--yes")
+			},
+			"with the key, before off": func(c *chat) {
+				remove(t, keys(c), kept(c))
+				c.keyring = nil // a store that answers, and has none
+				c.run("", "off", "--yes")
+			},
 			"with the history's directory": func(c *chat) { remove(t, c.dir(), kept(c)) },
 			"by off beside a damaged file": func(c *chat) {
 				remove(t, c.dir())
