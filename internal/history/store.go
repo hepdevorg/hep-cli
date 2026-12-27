@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -30,19 +31,21 @@ const (
 	// busyWait is how long a command waits for another hep's write.
 	busyWait = 10 * time.Second
 	// schemaVersion is the layout below, in the database's user_version.
-	schemaVersion = 1
+	schemaVersion = 2
 )
 
 // A turn is something one side said: a message, a pasted text in it, an answer
 // to one question of a form, or an assistant's final answer. Its text is that of
 // its passages, which overlap; a passage's id is the number people see. The
 // words are an index over the passages' own text, so there is one copy of it.
+//
+// source is the profile a session belongs to. An excluded row of the kind alias
+// is another name of the project "of", and counts while that one is left out.
 const schema = `
-CREATE TABLE setting(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE excluded(kind TEXT, value TEXT, PRIMARY KEY(kind, value)) WITHOUT ROWID;
+CREATE TABLE excluded(kind TEXT, value TEXT, of TEXT NOT NULL DEFAULT '', PRIMARY KEY(kind, value, of)) WITHOUT ROWID;
 CREATE TABLE session(
-	id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, path TEXT NOT NULL,
-	size INTEGER NOT NULL, modified INTEGER NOT NULL, read INTEGER NOT NULL, tail BLOB NOT NULL);
+	id INTEGER PRIMARY KEY, source TEXT NOT NULL, name TEXT NOT NULL, directory TEXT NOT NULL, path TEXT NOT NULL,
+	size INTEGER NOT NULL, modified INTEGER NOT NULL, read INTEGER NOT NULL, tail BLOB NOT NULL, UNIQUE(source, name));
 CREATE TABLE place(session INTEGER, directory TEXT, PRIMARY KEY(session, directory)) WITHOUT ROWID;
 CREATE TABLE turn(
 	id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES session, entry TEXT NOT NULL, part INTEGER NOT NULL,
@@ -60,17 +63,25 @@ CREATE VIRTUAL TABLE word USING fts5(
 INSERT INTO word(word, rank) VALUES('secure-delete', 1);
 `
 
-// ErrNotSetUp is a command before `hep history setup`.
-var ErrNotSetUp = exit.New(exit.Blocked,
-	"hep history is not set up; a person turns it on in a terminal with `hep history setup`")
+const settings = "CREATE TABLE setting(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;"
+
+// ErrNone is a history that does not exist: nothing was read yet.
+var ErrNone = exit.New(exit.NotFound, "hep history has read nothing yet; `hep history search` starts it")
 
 // Store is the open database. One goroutine uses it.
 type Store struct {
 	// Disk tells which directories are the same.
 	Disk Disk
+	// Left are projects the person's configuration leaves out, each by all its
+	// Names.
+	Left [][]string
+	// Visible are the profiles whose conversations may be shown; nil is all.
+	Visible []string
 
 	db  *sqlite3.Conn
 	dir string
+	// seen is the visible passages of a search, a bit each.
+	seen []uint64
 }
 
 // Exists reports whether dir holds a database.
@@ -88,9 +99,7 @@ func Exists(dir string) (bool, error) {
 //
 // What the person leaves out is written with the rest, in one transaction:
 // there is never a history without it.
-func Create(
-	ctx context.Context, dir string, key []byte, settings map[string]string, left *Excluded,
-) (*Store, error) {
+func Create(ctx context.Context, dir string, key []byte, left *Excluded) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -113,18 +122,12 @@ func Create(
 	}
 
 	err = s.write(func() error {
-		if err := s.db.Exec(schema + fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); err != nil {
+		if err := s.db.Exec(settings + schema + fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); err != nil {
 			return err
 		}
 
 		if err := s.Set(unfinished, "1"); err != nil {
 			return err
-		}
-
-		for name, value := range settings {
-			if err := s.Set(name, value); err != nil {
-				return err
-			}
 		}
 
 		return s.exclude(left)
@@ -139,7 +142,7 @@ func Create(
 // Open opens the database in dir.
 func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 	if found, err := Exists(dir); err != nil || !found {
-		return nil, errors.Join(err, ErrNotSetUp)
+		return nil, errors.Join(err, ErrNone)
 	}
 
 	if err := private(dir); err != nil {
@@ -152,9 +155,13 @@ func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 	}
 
 	version, err := s.number("PRAGMA user_version")
+	if err == nil && version == 1 {
+		version, err = schemaVersion, s.rebuild()
+	}
+
 	if err == nil && version != schemaVersion {
 		err = exit.New(exit.Blocked, "the history was written by another version of hep; update hep, or start again "+
-			"with `hep history off` and `hep history setup`")
+			"with `hep history off` and `hep history on`")
 	}
 
 	if err != nil {
@@ -162,6 +169,67 @@ func Open(ctx context.Context, dir string, key []byte) (*Store, error) {
 	}
 
 	return s, nil
+}
+
+// rebuild empties a history of version 1, which knew one profile only: what is
+// left out stays left out, passages get new numbers, and everything else is read
+// again.
+func (s *Store) rebuild() error {
+	return s.write(func() error {
+		// Another hep can have done it meanwhile.
+		if version, err := s.number("PRAGMA user_version"); err != nil || version != 1 {
+			return err
+		}
+
+		left := &Excluded{}
+
+		err := s.run("SELECT kind, value FROM excluded", func(row *sqlite3.Stmt) error {
+			if row.ColumnText(0) == "project" {
+				left.Projects = append(left.Projects, row.ColumnText(1))
+			} else {
+				left.Sessions = append(left.Sessions, row.ColumnText(1))
+			}
+
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+
+		last, err := s.number("SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name='passage'")
+		if err != nil {
+			return err
+		}
+
+		if err = s.db.Exec(
+			"DROP TABLE word; DROP TABLE pending; DROP TABLE vector; DROP TABLE passage; DROP TABLE turn; " +
+				"DROP TABLE place; DROP TABLE session; DROP TABLE excluded; " + schema +
+				fmt.Sprintf("PRAGMA user_version=%d; ", schemaVersion) +
+				"DELETE FROM setting WHERE name IN ('profile','sessions')",
+		); err != nil {
+			return unreadable(err)
+		}
+
+		// A number someone noted down must not name another passage now.
+		if err = s.run("INSERT INTO sqlite_sequence(name, seq) VALUES('passage',?)", nil, last); err != nil {
+			return err
+		}
+
+		return errors.Join(s.Set(unfinished, "1"), s.Set(purging, "1"), s.exclude(left))
+	})
+}
+
+// among is a condition that the column is a visible profile, and its values.
+func (s *Store) among(column string) (condition string, values []any) {
+	if s.Visible == nil {
+		return "1", nil
+	}
+
+	for _, id := range s.Visible {
+		values = append(values, id)
+	}
+
+	return column + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")", values
 }
 
 // private refuses a directory or database others can read, or a symlink.
@@ -186,9 +254,10 @@ func private(dir string) error {
 func connect(ctx context.Context, dir string, key []byte) (*Store, error) {
 	// The key is a parameter of the name SQLite opens and never leaves this
 	// process: no statement and no error holds it.
-	name := url.URL{Scheme: "file", Path: filepath.Join(dir, databaseName)}
+	// mode=rw: one that was deleted meanwhile is not made again.
+	name := url.URL{Scheme: "file", Path: filepath.Join(dir, databaseName), RawQuery: "mode=rw"}
 	if key != nil {
-		name.RawQuery = "vfs=adiantum&hexkey=" + hex.EncodeToString(key)
+		name.RawQuery += "&vfs=adiantum&hexkey=" + hex.EncodeToString(key)
 	}
 
 	db, err := sqlite3.OpenContext(ctx, name.String())
@@ -222,7 +291,7 @@ func unreadable(err error) error {
 		return exit.New(
 			exit.Blocked,
 			"the history can't be read: its file is damaged or its key is not the one it was "+
-				"written with; start again with `hep history off` and `hep history setup`",
+				"written with; start again with `hep history off` and `hep history on`",
 		)
 	}
 
@@ -339,13 +408,6 @@ func (s *Store) Set(name, value string) error {
 	return s.run("INSERT INTO setting VALUES(?1,?2) ON CONFLICT DO UPDATE SET value=?2", nil, name, value)
 }
 
-// Known reports whether the history has the session.
-func (s *Store) Known(session string) (bool, error) {
-	n, err := s.number("SELECT count(*) FROM session WHERE name=?", session)
-
-	return n > 0, err
-}
-
 // Project is a directory agents worked in and what the history has from there.
 type Project struct {
 	Directory string `json:"directory"`
@@ -373,12 +435,21 @@ func (s *Store) Finish() error {
 	return s.run("DELETE FROM setting WHERE name=?", nil, unfinished)
 }
 
-// Pending counts the messages that have no vector yet, or only for some of
-// their passages: words find them, meaning does not.
+// Pending counts the visible messages that have no vector yet, or only for some
+// of their passages: words find them, meaning does not.
 func (s *Store) Pending() (int, error) {
-	n, err := s.number("SELECT count(DISTINCT p.turn) FROM pending JOIN passage p ON p.id=pending.passage")
+	condition, values := s.among("s.source")
+	n, err := s.number("SELECT count(DISTINCT p.turn) FROM pending JOIN passage p ON p.id=pending.passage "+
+		"JOIN turn t ON t.id=p.turn JOIN session s ON s.id=t.session WHERE "+condition, values...)
 
 	return int(n), err
+}
+
+// Waiting reports whether any passage has no vector yet.
+func (s *Store) Waiting() (bool, error) {
+	n, err := s.number("SELECT EXISTS (SELECT 1 FROM pending)")
+
+	return n > 0, err
 }
 
 // Totals counts what the history holds.
@@ -390,35 +461,68 @@ type Totals struct {
 	Pending   int       `json:"without_vectors"`
 	Purging   bool      `json:"deletion_pending"`
 	Projects  []Project `json:"projects"`
+	Profiles  []Profile `json:"profiles"`
 }
 
-// Totals counts sessions, messages and passages.
+// Profile is a harness's profile and how many of its sessions are in.
+type Profile struct {
+	ID       string `json:"id"`
+	Sessions int    `json:"sessions"`
+}
+
+// Totals counts the visible sessions, messages and passages.
 func (s *Store) Totals() (*Totals, error) {
-	t := &Totals{Projects: []Project{}}
+	t := &Totals{Projects: []Project{}, Profiles: []Profile{}}
+	condition, values := s.among("s.source")
 
-	err := s.run(`SELECT (SELECT count(*) FROM session), count(*) FILTER (WHERE kind<>'reply'),
-		count(*) FILTER (WHERE kind='reply'), (SELECT count(*) FROM passage),
-		(SELECT count(*) FROM setting WHERE name='`+purging+`') FROM turn`, func(row *sqlite3.Stmt) error {
-		t.Sessions, t.Person, t.Assistant = row.ColumnInt(0), row.ColumnInt(1), row.ColumnInt(2)
-		t.Passages, t.Purging = row.ColumnInt(3), row.ColumnInt(4) > 0
+	for _, count := range []struct {
+		what string
+		into *int
+	}{
+		{"count(DISTINCT p.turn) FILTER (WHERE t.kind<>'reply')", &t.Person},
+		{"count(DISTINCT p.turn) FILTER (WHERE t.kind='reply')", &t.Assistant},
+		{"count(*)", &t.Passages},
+	} {
+		n, err := s.number("SELECT "+count.what+
+			" FROM passage p JOIN turn t ON t.id=p.turn JOIN session s ON s.id=t.session WHERE "+condition, values...)
+		if err != nil {
+			return nil, err
+		}
 
-		return nil
-	})
+		*count.into = int(n)
+	}
+
+	waiting, err := s.Setting(purging)
 	if err != nil {
 		return nil, err
 	}
+
+	t.Purging = waiting != ""
 
 	if t.Pending, err = s.Pending(); err != nil {
 		return nil, err
 	}
 
-	return t, s.run(`SELECT directory, count(DISTINCT session.id), count(turn.id) FROM session
-		LEFT JOIN turn ON turn.session=session.id GROUP BY directory ORDER BY 3 DESC, 1`, func(row *sqlite3.Stmt) error {
+	err = s.run("SELECT s.source, count(*) FROM session s WHERE "+condition+" GROUP BY 1 ORDER BY 1",
+		func(row *sqlite3.Stmt) error {
+			t.Profiles = append(t.Profiles, Profile{row.ColumnText(0), row.ColumnInt(1)})
+			t.Sessions += row.ColumnInt(1)
+
+			return nil
+		}, values...)
+	if err != nil {
+		return nil, err
+	}
+
+	err = s.run(`SELECT s.directory, count(DISTINCT s.id), count(t.id) FROM session s LEFT JOIN turn t ON t.session=s.id
+		WHERE `+condition+` GROUP BY s.directory ORDER BY 3 DESC, 1`, func(row *sqlite3.Stmt) error {
 		t.Projects = append(
 			t.Projects,
 			Project{redact.Credentials(row.ColumnText(0)), row.ColumnInt(1), row.ColumnInt(2)},
 		)
 
 		return nil
-	})
+	}, values...)
+
+	return t, err
 }

@@ -31,9 +31,9 @@ func TestMain(m *testing.M) {
 		os.Exit(runFakeTool(tool, os.Args[1:]))
 	}
 
-	//nolint:forbidigo // as above.
-	if home := os.Getenv(historyProcessEnv); home != "" {
-		os.Exit(runHistoryProcess(home, os.Args[1:]))
+	// The background process of hep history gets no variable that could say so.
+	if len(os.Args) > 1 && os.Args[1] == "history" {
+		os.Exit(runHistoryProgram(os.Args[1:]))
 	}
 
 	os.Exit(runIsolated(m))

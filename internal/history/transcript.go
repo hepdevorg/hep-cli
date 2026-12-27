@@ -46,7 +46,7 @@ type statement struct {
 // docs/session.md: JSON lines, a header of type "session" after an optional
 // title line, then entries that omp appends, or rewrites as a whole.
 type transcript struct {
-	path           string
+	source, path   string
 	size, modified int64
 }
 
@@ -62,12 +62,16 @@ type header struct {
 // directories are those the session works in.
 func (h *header) directories() []string { return append([]string{h.Directory}, h.Additional...) }
 
-func (h *header) session() Session { return Session{ID: h.ID, Directories: h.directories()} }
+func (h *header) session(source string) Session {
+	return Session{ID: h.ID, Directories: h.directories(), Source: source}
+}
 
 // transcripts lists the main sessions' files below omp's sessions directory:
 // those directly in a project's directory. A session's own directory beside
 // its file holds its subagents'.
-func transcripts(sessions string) ([]transcript, error) {
+func transcripts(from Source) ([]transcript, error) {
+	sessions := from.Sessions
+
 	projects, err := os.ReadDir(sessions)
 	if err != nil {
 		return nil, unreadableSessions(err)
@@ -100,7 +104,7 @@ func transcripts(sessions string) ([]transcript, error) {
 			}
 
 			found = append(found, transcript{
-				path: filepath.Join(sessions, project.Name(), file.Name()),
+				source: from.ID, path: filepath.Join(sessions, project.Name(), file.Name()),
 				size: info.Size(), modified: info.ModTime().UnixNano(),
 			})
 		}
@@ -121,12 +125,16 @@ func unreadableSessions(err error) error {
 type Session struct {
 	ID          string
 	Directories []string
+	// Source is the profile it belongs to.
+	Source string
 }
+
+func (s Session) key() string { return s.Source + "\x00" + s.ID }
 
 // Survey lists the main sessions below omp's sessions directory. It reads no
 // message.
-func Survey(sessions string) ([]Session, error) {
-	files, err := transcripts(sessions)
+func Survey(from Source) ([]Session, error) {
+	files, err := transcripts(from)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +148,7 @@ func Survey(sessions string) ([]Session, error) {
 		}
 
 		if h != nil {
-			found = append(found, h.session())
+			found = append(found, h.session(from.ID))
 		}
 	}
 

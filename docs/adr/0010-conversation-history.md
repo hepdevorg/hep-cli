@@ -1,7 +1,8 @@
 # ADR 0010: a private history of the person's own agent conversations
 
 Status: proposed (2026-12-26). Sources: [planning#490](https://github.com/hepdevorg/planning/issues/490);
-owner decisions of 2026-12-25 and 2026-12-26 (build it in Go on SQLite, for omp first, named `hep history`);
+owner decisions of 2026-12-25 and 2026-12-26 (build it in Go on SQLite, for omp first, named `hep history`)
+and of 2026-12-26 (no setup, a background process, all profiles, each apart: decisions 2, 8, 9 and 10 to 12);
 company decision 0020 (hepos Brain owns agent memory).
 
 ## Context
@@ -19,10 +20,18 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    to Brain and gives no guidance. An agent takes a quote from it to a Brain proposal, and only the
    person's own words are evidence.
 
-2. **A person turns it on, at a terminal.** `setup` names what is read, kept and downloaded and has no
-   `--yes`, as with [ADR 0008](0008-dream-runs-on-your-own-connection.md). One omp profile, named; projects and
-   sessions can be left out; that is recorded in the same transaction that creates the history. As there, an agent that
-   drives the person's own terminal can still type `y`: the terminal requirement narrows this and does not rule it out.
+2. **The first search turns it on; only a person turns it on again.** There is no setup. Until the first `search`
+   nothing is read, written or downloaded; that search says once what is read, kept and downloaded, and where to change
+   it. This replaces the earlier decision that a person says yes at a terminal first: the copy stays on the
+   computer, encrypted, holds less than the files it is read from, and shows an agent only what its own profile said.
+   `hep history off` lasts. Only `hep history on` undoes it, which asks at a terminal and has no `--yes`, as with
+   [ADR 0008](0008-dream-runs-on-your-own-connection.md). As there, an agent that drives the person's own terminal can
+   still type `y`: this narrows it and does not rule it out.
+
+   `~/.config/hep/history.yaml` is the person's: hep reads it and never writes it, because people keep it in dotfile
+   repositories or make it read-only. So what `off` and `forget` record is in hep's data directory. A mistake
+   in the file stops everything: a line hep doesn't understand may be the one that leaves a client out. One function,
+   `historyCommands.policy`, decides whether hep may read at all, for every command and the background process.
 
 3. **Little is kept.** What the person sent, pasted and answered, and the text an assistant ended with
    (`stopReason: stop`), from main sessions. omp marks what comes from the person's side with `attribution: user`;
@@ -63,7 +72,7 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    gone is forgotten; one that omp archived or moved is not.
 
    A project is left out by every directory a session works or worked in, as recorded and as it resolves today. One
-   function, `Excluded.LeavesOut`, decides this for setup, `forget` and reading, from the list `status` shows, so that
+   function, `Excluded.LeavesOut`, decides this for `history.yaml`, `forget` and reading, from the list `status` shows, so that
    what hep says and does can't differ; a property test compares both on random trees of links. Directories are the
    same by name or by identity (device and inode), for disks that ignore case or how an accent is written. Where a
    link can't be followed, hep claims nothing and does not read the session. A directory that exists can be left out
@@ -82,7 +91,7 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
    | goformer (MIT) | 0.34 s, without a search | 266 MB | Takes the mean of the tokens where this model needs the first: other vectors (cosine 0.93) |
    | Go's `simd` package | | | Behind an experiment flag that release builds turn off |
 
-   The file is checked against its SHA-256 at setup, and again when its size, times or inode differ from the
+   The file is checked against its SHA-256 at the download, and again when its size, times or inode differ from the
    last check. A file cut short while it is mapped is an error, not a crash. Before every batch
    of vectors is stored, and after the question's, the mapped file is compared with the checked one again: a file that
    changed during a long run stops it, and none of its vectors are kept.
@@ -92,16 +101,67 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
 
    *If our own forward pass becomes a burden*, rembed is the replacement: it gives the same vectors for more memory.
 
-8. **The network is used once**, by `setup`, for the model.
+8. **The network is used once**, by the background process, for the model. Words are searchable without it.
 
 9. **A search has a time limit.** New messages are searchable by words in the same command. Their vectors follow
-   for up to 2 seconds per search, counted from its start, and the search says what is missing. Reading stops between
-   two messages of a session as well. A transcript omp rewrote is the exception: it is read whole, to know what is gone.
+   for up to 2 seconds per search, counted from its start, and the search says what is missing. The background process goes
+   on; without it, the next search does, and only then a transcript omp rewrote is read whole, to know what is gone.
+
+10. **A process of the person's stays in the background.** This replaces "nothing resident". Without it, the first
+    reading ends with the terminal, and what is new waits for searches that each stop after 2 seconds. A single search
+    gains little: 107 ms against 117 ms with 10,000 messages. It is hep itself, one
+    process per person, started by the first search and again by any search that finds none.
+
+    *Apart from the terminal.* hep detaches itself: `systemd-run --user --scope` where the person's systemd answers, else
+    `setsid`, both after a double fork, with closed descriptors, `/` as directory and a short list of variables. Tried
+    here: when a systemd scope or service is stopped, everything in it ends, whatever `setsid`, tmux or screen
+    did; only a unit of its own stays. When the person's last session ends without linger, or with
+    `KillUserProcesses=yes`, it ends as well, and hep does not change either setting. macOS uses `setsid`; no check runs
+    there.
+
+    *Exactly one.* A POSIX record lock on the PID file decides, not the number in it: the lock ends with the process and
+    the kernel names its holder, so a signal never goes to a stranger, and nothing left by a crash blocks the next start.
+    Commands that start it queue at a lock of the directory.
+
+    *Its socket* is private to the person, asks the kernel who is at the other end, and answers only what the commands
+    show. Nothing listens on the network. A process of another build is replaced, a newer release never by an older one,
+    and only equal builds exchange questions and answers.
+
+    *It holds nothing longer than needed.* Each answer opens the database and reads the key anew. After 30
+    seconds without work, and at once after a deletion, the process executes itself again with its lock and socket: that is the
+    one sure way in Go to give back every text, key and vector that was in memory. Measured with 10,000 messages: 257 MB while it
+    searches, 14 MB after; in 60 idle seconds no measurable CPU time and 2 context switches. `off` and `forget` go further: they
+    end it, hold its lock while they delete, and let the next search start it.
+
+    *Without it everything works.* If it can't start, the command answers itself and says so once.
+
+11. **Profiles are apart unless linked.** One index holds all profiles, and each session knows its own. Every query is
+    limited to the sessions the caller sees, including passages by number, copies in forks and the counts of `status`. This prevents
+    accidents. It is no boundary against a program that runs as the person, which can read omp's own files; the documentation says so.
+
+    What a caller sees comes from its harness's environment. In omp (`OMPCODE`) that is `PI_CODING_AGENT_DIR`, looked up
+    among the profiles hep knows. omp also sets `CLAUDECODE`, so omp is asked first. A harness inside another one sees
+    what both do. A person's own terminal sees everything, each line with its profile. What is neither has to name
+    a profile, so that a scheduled agent doesn't get everything by default. hep reads `history.yaml` and omp's
+    directories from the person's home alone: a variable of an agent's shell never adds a place to read.
+
+12. **Other harnesses follow one by one**, each when hep can tell in its transcripts what the person typed from what was
+    pasted, injected or printed by a tool. Their profiles are where they keep an account:
+
+    | Harness | Profile |
+    |---|---|
+    | Claude Code | `claude/` and the directory in `CLAUDE_CONFIG_DIR`, else `claude/default` |
+    | Codex | `codex/` and the directory in `CODEX_HOME`, else `codex/default` |
+    | Pi | `pi/` and the directory in `PI_CODING_AGENT_DIR`, else `pi/default` |
+    | OpenCode, Kiro, Gemini | `default`: no variable for a second account is known to us yet |
+
+    Until then an agent in one of them sees nothing, unless `linked_profiles` gives its profile an omp one. hep recognizes Claude Code, Codex, Gemini and Pi by their
+    variables, and not yet OpenCode and Kiro: a command there is like one from a script or, in a terminal, the person's.
 
 ## Consequences
 
 - The binary grows by about 7 MB, most of it SQLite.
-- What an agent reads goes to its model provider, as everything it reads does. `setup` says so.
+- What an agent reads goes to its model provider, as everything it reads does. The documentation says so.
 - Vectors are compared one by one, and common words rank most of the history. With 140,000 passages, about a year of the
   owner's heavy use, a search took 0.7 s for a question of 10 words, 1.1 s for one of 26, and 2.2 s with the files
   dropped from Linux's cache.

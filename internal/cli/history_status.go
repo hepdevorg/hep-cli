@@ -1,0 +1,473 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/hepdevorg/hep-cli/internal/credentials"
+	"github.com/hepdevorg/hep-cli/internal/daemon"
+	"github.com/hepdevorg/hep-cli/internal/exit"
+	"github.com/hepdevorg/hep-cli/internal/gateway"
+	"github.com/hepdevorg/hep-cli/internal/history"
+	"github.com/hepdevorg/hep-cli/internal/redact"
+)
+
+// historyStatus is what `hep history status` reports.
+type historyStatus struct {
+	*history.Totals
+
+	// On is whether a search may read; Why says why not.
+	On  bool   `json:"on"`
+	Why string `json:"off_because,omitempty"`
+	// Started is whether there is a history: the first search makes it.
+	Started bool `json:"started"`
+	// Complete is false until every conversation there was is in, with what the
+	// search by meaning needs.
+	Complete   bool               `json:"complete"`
+	Config     string             `json:"config"`
+	Reads      []string           `json:"reads,omitempty"`
+	File       string             `json:"file,omitempty"`
+	Bytes      int64              `json:"file_bytes,omitempty"`
+	Model      string             `json:"model,omitempty"`
+	Models     int64              `json:"model_bytes,omitempty"`
+	Key        string             `json:"key,omitempty"`
+	Excluded   *history.Excluded  `json:"excluded,omitempty"`
+	Background *historyBackground `json:"background"`
+}
+
+func (c historyCommands) status() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Say whether it is on, what it holds and what its background process does",
+		Long: "Say whether hep history is on, what it reads and holds, where, what is left out, and whether its background " +
+			"process runs: since when, with how much memory, and what it does. It starts nothing. Inside a harness it counts " +
+			"what that profile sees.",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status, err := c.report(cmd.Context())
+			if err != nil {
+				return err
+			}
+
+			if jsonOutput(cmd) {
+				return historyJSON(cmd, status)
+			}
+
+			return status.write(cmd.OutOrStdout())
+		},
+	}
+}
+
+func (c historyCommands) report(ctx context.Context) (status *historyStatus, err error) {
+	status = &historyStatus{On: true}
+
+	if status.Config, err = c.configPath(); err != nil {
+		return nil, err
+	}
+
+	if status.Background, err = c.state(ctx); err != nil {
+		return nil, err
+	}
+
+	policy, err := c.policy()
+	if err != nil {
+		status.On, status.Why = false, err.Error()
+	}
+
+	visible := []string{}
+	if policy != nil {
+		// Who can't be told apart is shown totals of nothing, and no error.
+		if seen, err := policy.visible(c.caller("")); err == nil {
+			visible = seen
+		}
+
+		for _, source := range policy.sources.List {
+			if visible == nil || slices.Contains(visible, source.ID) {
+				status.Reads = append(status.Reads, source.ID)
+			}
+		}
+	}
+
+	run, err := c.open(ctx, policy)
+	if errors.Is(err, history.ErrNone) {
+		return status, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { err = errors.Join(err, run.Close()) }()
+
+	dir, err := c.dir()
+	if err != nil {
+		return nil, err
+	}
+
+	run.Visible = visible
+	status.Started, status.File = true, filepath.Join(dir, "history.db")
+	status.Model, status.Key = run.model.Name, "none"
+
+	if status.Totals, err = run.Totals(); err != nil {
+		return nil, err
+	}
+
+	if status.Complete, err = run.Finished(); err != nil {
+		return nil, err
+	}
+
+	if status.Excluded, err = run.Excluded(); err != nil {
+		return nil, err
+	}
+
+	for i, directory := range status.Excluded.Projects {
+		status.Excluded.Projects[i] = redact.Credentials(directory)
+	}
+
+	if !c.hooks().Plain {
+		_, location, err := c.key(dir)
+		if err != nil {
+			return nil, err
+		}
+
+		status.Key = string(location)
+	}
+
+	return status, status.measure(dir)
+}
+
+func (s *historyStatus) measure(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // another command's log, closed meanwhile
+		}
+
+		if err != nil || entry.IsDir() {
+			return err
+		}
+
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // as above
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if filepath.Dir(path) == dir {
+			s.Bytes += info.Size()
+		} else {
+			s.Models += info.Size()
+		}
+
+		return nil
+	})
+}
+
+func (s *historyStatus) write(out io.Writer) error {
+	switch {
+	case !s.On:
+		fmt.Fprintln(out, terminalText(s.Why))
+	case !s.Started:
+		fmt.Fprintln(out, "hep history has read nothing yet. The first `hep history search` starts it.")
+	case s.Complete:
+		fmt.Fprintln(out, "hep history is on.")
+	default:
+		fmt.Fprintln(out, "hep history is on, and still reads what there was when it started.")
+	}
+
+	for _, id := range s.Reads {
+		fmt.Fprintf(out, "Reads      %s\n", terminalText(id))
+	}
+
+	fmt.Fprintf(out, "Settings   %s\n", terminalText(s.Config))
+	s.Background.write(out)
+
+	if !s.Started {
+		return nil
+	}
+
+	key := "in the OS credential store"
+	if s.Key == string(credentials.InFile) {
+		key = "in a private file, so anything that can read your files can read the history"
+	}
+
+	fmt.Fprintf(out, "Holds      %s from your side and %s of your assistants', from %s\n", count(s.Person, "message"),
+		count(s.Assistant, "answer"), count(s.Sessions, "session"))
+	fmt.Fprintf(
+		out,
+		"File       %s (%.1f MB, encrypted; its key is %s)\n",
+		terminalText(s.File),
+		float64(s.Bytes)/1e6,
+		key,
+	)
+
+	if s.Models > 0 {
+		fmt.Fprintf(out, "Model      %s (%.0f MB)\n", s.Model, float64(s.Models)/1e6)
+	} else {
+		fmt.Fprintf(out, "Model      %s is not downloaded yet, so searches go by exact words only\n", s.Model)
+	}
+
+	for _, p := range s.Projects {
+		fmt.Fprintf(out, "Project    %s (%s, %s)\n", folder(p.Directory), count(p.Sessions, "session"),
+			count(p.Messages, "message"))
+	}
+
+	for _, left := range slices.Concat(s.Excluded.Projects, s.Excluded.Sessions) {
+		fmt.Fprintf(out, "Left out   %s\n", folder(left))
+	}
+
+	if s.Pending > 0 {
+		fmt.Fprintf(out, "Preparing  %s can only be found by exact words so far\n", count(s.Pending, "message"))
+	}
+
+	if s.Purging {
+		fmt.Fprintln(out, "Deleting   "+history.ErrDeletionPending.Error())
+	}
+
+	return nil
+}
+
+func (b *historyBackground) write(out io.Writer) {
+	if !b.Running {
+		fmt.Fprintln(out, "Process    no background process runs; a search starts it")
+
+		return
+	}
+
+	text := "Process    PID " + strconv.Itoa(b.PID)
+	if b.Since != nil {
+		text += ", since " + b.Since.Local().Format(time.DateTime)
+	}
+
+	if b.Memory > 0 {
+		text += fmt.Sprintf(", %.0f MB of memory", float64(b.Memory)/1e6)
+	}
+
+	fmt.Fprintln(out, text+"; it does: "+terminalText(b.Doing))
+
+	if b.Failed != "" {
+		fmt.Fprintln(out, "           last failure: "+terminalText(b.Failed))
+	}
+}
+
+func (c historyCommands) off() *cobra.Command {
+	var yes bool
+
+	cmd := &cobra.Command{
+		Use:   "off",
+		Short: "Turn it off for good and delete the history, its key and the search model",
+		Long: "Turn it off: end the background process and delete the history's file, its key, the search model and the log. " +
+			"omp's own files stay. Without the key, copies of the file in a backup can't be read.\n\n" +
+			"It stays off: no search turns it on again, only a person with `hep history on`. What you left out with `hep history " +
+			"forget` is kept for that, in a private file.",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return c.runOff(cmd, yes) },
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "Do not ask for confirmation")
+
+	return cmd
+}
+
+func (c historyCommands) runOff(cmd *cobra.Command, yes bool) error {
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	kept, lost := c.kept()
+	if lost != nil {
+		kept = &historyKept{}
+	}
+
+	_, err = os.Lstat(dir)
+	gone := errors.Is(err, fs.ErrNotExist)
+
+	if err = c.sure(
+		cmd,
+		yes || gone,
+		"Delete the history, its key and the search model, and keep it off?",
+	); err != nil {
+		return err
+	}
+
+	err = c.quietly(func(lock *daemon.Lock) error {
+		if !kept.Off {
+			lost = errors.Join(lost, c.remember(cmd.Context(), kept))
+		}
+
+		// Off first: whatever fails after this, nothing is read any more.
+		kept.Off = true
+		if err := c.keep(kept); err != nil {
+			return err
+		}
+
+		if lost != nil {
+			c.env.noteOnce(
+				"hep: what you left out with `hep history forget` could not be read, so it is not kept; write it under " +
+					"exclude_projects in history.yaml before you turn hep history on again",
+			)
+		}
+
+		if err := c.remove(dir, gone); err != nil {
+			return err
+		}
+
+		return lock.Clear()
+	})
+	if err != nil {
+		return err
+	}
+
+	if jsonOutput(cmd) {
+		return historyJSON(cmd, struct {
+			On bool `json:"on"`
+		}{})
+	}
+
+	_, err = fmt.Fprintln(cmd.OutOrStdout(),
+		"hep history is off and stays off. Its file, its key and the search model are deleted.")
+
+	return err
+}
+
+// remember takes what is left out over from the history that is to be deleted.
+func (c historyCommands) remember(ctx context.Context, kept *historyKept) (err error) {
+	run, err := c.open(ctx, nil)
+	if errors.Is(err, history.ErrNone) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, run.Close()) }()
+
+	left, err := run.Excluded()
+	if err == nil {
+		kept.Projects, kept.Sessions = left.Projects, left.Sessions
+	}
+
+	return err
+}
+
+// remove deletes the key first: without it, what is left of the file on the
+// disk or in a backup is unreadable. While the key can't be deleted the empty
+// directory stays, and the next off tries again.
+func (c historyCommands) remove(dir string, gone bool) error {
+	if gone {
+		// The directory can have gone without its key.
+		err := c.removeKey(dir)
+		if errors.Is(err, credentials.ErrUnavailable) {
+			c.env.noteOnce("hep: the OS credential store can't be reached, to see that no key was left there")
+
+			return nil
+		}
+
+		return err
+	}
+
+	unlock, err := gateway.LockFile(filepath.Join(dir, "begin.lock"), "starting hep history", time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if keyErr := c.removeKey(dir); keyErr != nil {
+		return errors.Join(
+			exit.With(
+				exit.CodeOf(keyErr),
+				fmt.Errorf("the history is deleted, but its key could not be: %w; run `hep history off` "+
+					"again once the OS credential store can be reached", keyErr),
+			),
+			history.Remove(dir),
+		)
+	}
+
+	// A search that began before can still have the database open and make its
+	// side files once more; no new one begins.
+	for end := time.Now().Add(5 * time.Second); ; <-time.After(20 * time.Millisecond) {
+		if err = os.RemoveAll(dir); !errors.Is(err, syscall.ENOTEMPTY) || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+func (c historyCommands) removeKey(dir string) error {
+	if c.hooks().Plain {
+		return nil // none was made
+	}
+
+	store, name, err := c.keys(dir)
+	if err != nil {
+		return err
+	}
+
+	return store.Delete(name)
+}
+
+func (c historyCommands) on() *cobra.Command {
+	return &cobra.Command{
+		Use:   "on",
+		Short: "Let hep history read again after `hep history off`; a person does this",
+		Long: "Let the next search start hep history again after `hep history off`. It asks you at a terminal, and there is no " +
+			"--yes. (A program that drives your own terminal could still answer for you.) What you had left out stays left out.",
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			kept, err := c.kept()
+			if err != nil {
+				return err
+			}
+
+			text := "hep history is not off."
+
+			if kept.Off {
+				if !c.interactive() {
+					return exit.New(exit.Blocked, "turning hep history on again needs a person at a terminal")
+				}
+
+				if err = c.sure(
+					cmd,
+					false,
+					"Read your agent conversations again, from the next search on?",
+				); err != nil {
+					return err
+				}
+
+				kept.Off = false
+				if err = c.keep(kept); err != nil {
+					return err
+				}
+
+				text = "hep history is on again. The next search starts it."
+			}
+
+			if _, err = c.policy(); err != nil {
+				return err
+			}
+
+			if jsonOutput(cmd) {
+				return historyJSON(cmd, struct {
+					On bool `json:"on"`
+				}{true})
+			}
+
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), text)
+
+			return err
+		},
+	}
+}

@@ -20,8 +20,8 @@ func testStore(t *testing.T, dir string) *Store {
 	t.Helper()
 
 	s, err := Open(t.Context(), dir, nil)
-	if errors.Is(err, ErrNotSetUp) {
-		s, err = Create(t.Context(), dir, nil, nil, &Excluded{})
+	if errors.Is(err, ErrNone) {
+		s, err = Create(t.Context(), dir, nil, &Excluded{})
 	}
 
 	if err != nil {
@@ -261,7 +261,7 @@ func TestDeletionProperty(t *testing.T) {
 func (w *world) read(s *Store, sessions string) {
 	w.t.Helper()
 
-	_, err := s.Read(context.Background(), Source{Sessions: sessions}, time.Time{})
+	_, err := s.Read(context.Background(), Sources{List: []Source{testSource(sessions)}, Sure: true}, time.Time{}, nil)
 	w.must(err)
 
 	// A vector that says whose it is, in place of the model's.
@@ -290,7 +290,7 @@ func (w *world) read(s *Store, sessions string) {
 func (w *world) forget(s *Store, excluded *Excluded, sessions string) {
 	w.t.Helper()
 
-	there, err := Survey(sessions)
+	there, err := Survey(testSource(sessions))
 	w.must(err)
 
 	left := &Excluded{Disk: OSDisk{}, Projects: []string{w.place()}}

@@ -40,12 +40,16 @@ func TestHistoryLeavesOutALinkThatLeadsElsewhere(t *testing.T) {
 	c.transcript("s1", header("s1", "/src/shop"), person("a1", "shop kumquat"))
 
 	for _, unclear := range []string{broken, circle, filepath.Join(broken, "app")} {
-		_, stderr, code := c.run("y\n", "setup", "--exclude-project", unclear)
+		c.configure("exclude_projects:\n  - " + unclear + "\n")
+
+		_, stderr, code := c.run("", "search", "kumquat")
 		if code != 6 || !strings.Contains(stderr, "can't tell where that directory leads") ||
-			!strings.Contains(stderr, "Nothing was set up") || c.status().SetUp {
-			t.Errorf("setup without %s = %q, %d; want it refused", filepath.Base(unclear), stderr, code)
+			!strings.Contains(stderr, "reads nothing until") || c.status().Started {
+			t.Errorf("a search with %s left out = %q, %d; want it refused", filepath.Base(unclear), stderr, code)
 		}
 	}
+
+	c.configure("")
 
 	alias, aliased := filepath.Join(c.home, "alias"), filepath.Join(c.home, "aliased")
 	if err = errors.Join(os.Mkdir(aliased, 0o700), os.Symlink(aliased, alias)); err != nil {

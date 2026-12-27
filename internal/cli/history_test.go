@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -45,14 +44,21 @@ type chat struct {
 	answer func(r *http.Request) (*http.Response, error)
 	stderr io.Writer
 	wait   time.Duration
+	// prepared is cli.HistoryHooks.Prepared.
+	prepared func(done, all int)
 	// plain leaves the database readable, to look inside it.
 	plain bool
+	// profile is the omp profile commands run in, "" for the default one, "none"
+	// for a terminal of the person's own.
+	profile string
+	// env replaces the environment that says so.
+	env config.Source
 }
 
 const embedData = "../history/embed/testdata/"
 
-func tinyFile(name, as string) history.File {
-	body, err := os.ReadFile(embedData + name) //nolint:gosec // G304: a file of the embed tests.
+func tinyFile(data, name, as string) history.File {
+	body, err := os.ReadFile(filepath.Join(data, name)) //nolint:gosec // G304: a file of the embed tests.
 	if err != nil {
 		panic(err)
 	}
@@ -71,11 +77,19 @@ func newChat(t *testing.T) *chat {
 	}
 }
 
-func tinyModel() *history.Model {
+func tinyModel() *history.Model { return tinyModelIn(embedData) }
+
+func tinyModelIn(data string) *history.Model {
 	return &history.Model{
-		Name: "tiny", Origin: "https://model.example.test/pinned/",
-		Shape:   embed.Shape{Dim: 32, Layers: 2, Heads: 4, Hidden: 64, Vocabulary: 149, Tokens: 128},
-		Weights: tinyFile("tiny.safetensors", "model.safetensors"), Vocabulary: tinyFile("tiny-vocab.txt", "vocab.txt"),
+		Name:   "tiny",
+		Origin: "https://model.example.test/pinned/",
+		Shape:  embed.Shape{Dim: 32, Layers: 2, Heads: 4, Hidden: 64, Vocabulary: 149, Tokens: 128},
+		Weights: tinyFile(
+			data,
+			"tiny.safetensors",
+			"model.safetensors",
+		),
+		Vocabulary: tinyFile(data, "tiny-vocab.txt", "vocab.txt"),
 	}
 }
 
@@ -105,16 +119,18 @@ func (c *chat) runContext(ctx context.Context, answers string, args ...string) (
 
 	env := &cli.Env{
 		Stdin: strings.NewReader(answers), Stdout: &out, Stderr: &errs,
-		Source: config.Source{"HOME": c.home}, AccountHome: c.home, Keyring: keyring,
+		Source: c.source(), AccountHome: c.home, Keyring: keyring,
 		Terminal: func(any) bool { return answers != "" },
 		History: &cli.HistoryHooks{
 			HTTP: &http.Client{
 				Transport: todoRoundTripFunc(c.network),
 			},
-			Model: c.model,
-			Wait:  c.wait,
-			Plain: c.plain,
-			Disk:  c.disk,
+			Model:    c.model,
+			Wait:     c.wait,
+			Plain:    c.plain,
+			Disk:     c.disk,
+			Here:     true,
+			Prepared: c.prepared,
 		},
 	}
 	if c.stderr != nil {
@@ -124,6 +140,21 @@ func (c *chat) runContext(ctx context.Context, answers string, args ...string) (
 	code = cli.Execute(ctx, env, append([]string{"history"}, args...))
 
 	return out.String(), errs.String(), code
+}
+
+// source is the environment of a command in omp's profile c.profile, or outside any
+// harness.
+func (c *chat) source() config.Source {
+	if c.env != nil {
+		return c.env
+	}
+
+	source := config.Source{"HOME": c.home}
+	if c.profile != "none" {
+		source["OMPCODE"], source["OMP_PROFILE"] = "1", c.profile
+	}
+
+	return source
 }
 
 func (c *chat) run(answers string, args ...string) (stdout, stderr string, code int) {
@@ -142,12 +173,40 @@ func (c *chat) ok(into any, args ...string) {
 	}
 }
 
+// setup makes the first search, with the model there already. --exclude-project
+// and --exclude-session are left out before it.
 func (c *chat) setup(args ...string) {
 	c.t.Helper()
+	c.install()
 
-	if stdout, stderr, code := c.run("y\n", append([]string{"setup"}, args...)...); code != 0 {
-		c.t.Fatalf("history setup = %q, %q, %d", stdout, stderr, code)
+	for pair := range slices.Chunk(args, 2) {
+		flag := "--" + strings.TrimPrefix(pair[0], "--exclude-")
+		if stdout, stderr, code := c.run("", "forget", flag, pair[1], "--yes"); code != 0 {
+			c.t.Fatalf("history forget = %q, %q, %d", stdout, stderr, code)
+		}
 	}
+
+	c.search("the first search")
+}
+
+// install puts the search model where hep would download it.
+func (c *chat) install() {
+	c.t.Helper()
+
+	for name, as := range map[string]string{"tiny.safetensors": "model.safetensors", "tiny-vocab.txt": "vocab.txt"} {
+		body, err := os.ReadFile(embedData + name) //nolint:gosec // G304: a file of the embed tests.
+		if err != nil {
+			c.t.Fatal(err)
+		}
+
+		c.write(filepath.Join(c.dir(), "model", as), string(body))
+	}
+}
+
+// configure writes history.yaml.
+func (c *chat) configure(text string) {
+	c.t.Helper()
+	c.write(filepath.Join(c.home, ".config", "hep", "history.yaml"), text)
 }
 
 type foundJSON struct {
@@ -164,6 +223,9 @@ type foundJSON struct {
 	} `json:"hits"`
 	Refresh  history.Progress `json:"refresh"`
 	Deletion bool             `json:"deletion_pending"`
+	Meaning  bool             `json:"by_meaning"`
+	Complete bool             `json:"complete"`
+	Model    string           `json:"model"`
 }
 
 func (c *chat) search(question string) *foundJSON {
@@ -202,7 +264,8 @@ func (c *chat) number(question, entry string) string {
 }
 
 func (c *chat) status() (s struct {
-	SetUp    bool             `json:"set_up"`
+	On       bool             `json:"on"`
+	Started  bool             `json:"started"`
 	Sessions int              `json:"sessions"`
 	Person   int              `json:"person_messages"`
 	Replies  int              `json:"assistant_messages"`
@@ -210,7 +273,7 @@ func (c *chat) status() (s struct {
 	Pending  int              `json:"without_vectors"`
 	Purging  bool             `json:"deletion_pending"`
 	Key      string           `json:"key"`
-	Finished bool             `json:"setup_finished"`
+	Complete bool             `json:"complete"`
 	Excluded history.Excluded `json:"excluded"`
 },
 ) {
@@ -242,6 +305,7 @@ func (c *chat) write(path, body string) {
 		c.t.Fatal(err)
 	}
 
+	//nolint:gosec // G703: the test's own file.
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		c.t.Fatal(err)
 	}
@@ -322,46 +386,54 @@ func form(id, details string) string {
 	)
 }
 
-// Regression: an agent, or a person who says no, could turn the reading of
-// private conversations on, or something would be read, written or downloaded
-// before the person's yes.
-func TestHistoryIsOffUntilAPersonSaysYes(t *testing.T) {
+// Regression: something is read, written or downloaded by a command that reads
+// nothing; or the first search does not say what it reads and where to change it,
+// or says it again.
+func TestHistoryStartsWithTheFirstSearch(t *testing.T) {
 	c := newChat(t)
 	c.transcript("s1", header("s1", "/src/shop"), person("a1", "use the blue queue"))
 
-	if _, stderr, code := c.run("", "search", "queue"); code != 6 || !strings.Contains(stderr, "hep history setup") {
-		t.Fatalf("search before setup = %q, %d; want blocked, naming setup", stderr, code)
+	for _, args := range [][]string{{"status"}, {"--help"}, {"search", "--help"}, {"show", "1"}, {"quote", "1", "queue"}} {
+		c.run("", args...)
 	}
 
-	if _, stderr, code := c.run("", "setup"); code != 6 || !strings.Contains(stderr, "a person at a terminal") {
-		t.Fatalf("setup without a terminal = %q, %d; want blocked", stderr, code)
+	if _, _, code := c.run("", "forget", "--project", "/src/none", "--yes"); code != 3 {
+		t.Errorf("forget of nothing ended in %d", code)
 	}
 
-	_, stderr, code := c.run("n\n", "setup")
-	if code != 0 || !strings.Contains(stderr, "cancelled; hep history stays off") {
-		t.Fatalf("setup answered no = %q, %d; want it cancelled", stderr, code)
-	}
-
-	for _, said := range []string{
-		`profile "default"`, filepath.Join(c.home, transcripts), c.dir(), "from huggingface.co", "model provider",
-		"final answers", "new ones at each search", "masked", "hep history off",
-	} {
-		if !strings.Contains(stderr, said) {
-			t.Errorf("setup does not say %q:\n%s", said, stderr)
-		}
-	}
-
-	if _, err := os.Stat(c.dir()); !errors.Is(err, os.ErrNotExist) || len(c.ring.secrets) != 0 || len(c.requests) != 0 {
+	if _, err := os.Stat(c.dir()); !errors.Is(err, os.ErrNotExist) || len(c.ring.secrets)+len(c.requests) != 0 {
 		t.Fatalf(
-			"before a yes there are files (%v), %d keys and %d requests",
+			"before a search there are files (%v), %d keys and %d requests",
 			err,
 			len(c.ring.secrets),
 			len(c.requests),
 		)
 	}
 
-	if s := c.status(); s.SetUp {
-		t.Fatal("status says it is on")
+	if s := c.status(); !s.On || s.Started {
+		t.Fatalf("status = %+v; want it on, and nothing read", s)
+	}
+
+	stdout, stderr, code := c.run("", "search", "queue")
+	if code != 0 || !strings.Contains(stdout, "use the blue queue") {
+		t.Fatalf("the first search = %q, %q, %d", stdout, stderr, code)
+	}
+
+	for _, said := range []string{
+		"omp's, 1 profile,", c.dir(), filepath.Join(c.home, ".config", "hep", "history.yaml"), "huggingface.co", "`hep history off`",
+		"masked", "seen by itself only",
+	} {
+		if !strings.Contains(stderr, said) {
+			t.Errorf("the first search does not say %q:\n%s", said, stderr)
+		}
+	}
+
+	if _, stderr, _ = c.run("", "search", "queue"); strings.Contains(stderr, "from now on") {
+		t.Errorf("the second search says it again: %q", stderr)
+	}
+
+	if len(c.requests) != 0 {
+		t.Errorf("a command itself downloaded %v", c.requests)
 	}
 }
 
@@ -417,9 +489,7 @@ func TestHistoryKeepsOnlyWhatWasSaid(t *testing.T) {
 		`{"type":"session","id":"s3","cwd":"/src/shop","forkTrigger":"task"}`+
 			"\n"+person("a1", "droptask")+"\n",
 	)
-	c.write(filepath.Join(c.home, ".omp/profiles/client/agent/sessions/-src-x/s.jsonl"),
-		header("s4", "/src/client")+"\n"+person("a1", "dropclient")+"\n")
-	c.setup("--omp-profile", "default")
+	c.setup()
 
 	kept := c.inside()
 	for _, word := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight"} {
@@ -528,7 +598,8 @@ func (c *chat) connect() *sqlite3.Conn {
 
 	db, err := sqlite3.Open("file:" + filepath.Join(c.dir(), "history.db"))
 	if err == nil {
-		err = fts5.Register(db)
+		// The background process can be writing.
+		err = errors.Join(db.BusyTimeout(10*time.Second), fts5.Register(db))
 	}
 
 	if err != nil {
@@ -601,17 +672,17 @@ func TestHistoryKeyFileAndOff(t *testing.T) {
 		var out, errs bytes.Buffer
 
 		code := cli.Execute(t.Context(), &cli.Env{
-			Stdin: strings.NewReader(answers), Stdout: &out, Stderr: &errs, Source: config.Source{"HOME": c.home},
+			Stdin: strings.NewReader(answers), Stdout: &out, Stderr: &errs, Source: c.source(),
 			AccountHome: c.home, Keyring: brokenRing{}, Terminal: func(any) bool { return answers != "" },
-			History: &cli.HistoryHooks{HTTP: &http.Client{Transport: todoRoundTripFunc(c.network)}, Model: c.model},
+			History: &cli.HistoryHooks{Model: c.model, Here: true},
 		}, append([]string{"history"}, args...))
 
 		return out.String(), errs.String(), code
 	}
 
-	if _, stderr, code := runBroken("y\n", "setup"); code != 0 ||
+	if _, stderr, code := runBroken("", "search", "ledger"); code != 0 ||
 		strings.Count(stderr, fileNotice("the key of hep history", keys)) != 1 {
-		t.Fatalf("setup without a keychain = %q, %d; want one notice", stderr, code)
+		t.Fatalf("the first search without a keychain = %q, %d; want one notice", stderr, code)
 	}
 
 	files, err := filepath.Glob(filepath.Join(keys, "history-*.secret"))
@@ -650,17 +721,11 @@ func TestHistoryKeyFileAndOff(t *testing.T) {
 	}
 }
 
-// Regression: a command other than setup uses the network, or setup takes a
-// file from somewhere else than the pinned revision.
-func TestHistoryUsesTheNetworkOnlyInSetup(t *testing.T) {
+// Regression: a command uses the network itself, where only the background process
+// does, for the search model.
+func TestHistoryCommandsUseNoNetwork(t *testing.T) {
 	c := newChat(t)
 	c.transcript("s1", header("s1", "/src/shop"), person("a1", "the kumquat ledger"))
-	c.setup()
-
-	want := []string{c.model.Origin + "vocab.txt", c.model.Origin + "model.safetensors"}
-	if !slices.Equal(c.requests, want) {
-		t.Fatalf("setup requested %v; want %v", c.requests, want)
-	}
 
 	// Neither the history's client nor the process's own may be used.
 	c.answer = func(r *http.Request) (*http.Response, error) {
@@ -674,11 +739,21 @@ func TestHistoryUsesTheNetworkOnlyInSetup(t *testing.T) {
 
 	defer func() { http.DefaultTransport = before }()
 
+	if _, stderr, code := c.run(
+		"",
+		"search",
+		"kumquat",
+	); code != 0 ||
+		!strings.Contains(stderr, "by exact words only") {
+		t.Fatalf("a search without the model = %q, %d", stderr, code)
+	}
+
+	c.setup()
 	c.transcript("s2", header("s2", "/src/shop"), person("a2", "a new kumquat"))
 
 	n := c.number("kumquat", "a2")
 	for _, args := range [][]string{
-		{"show", n}, {"quote", n, "kumquat"}, {"status"}, {"forget", "--session", "s2", "--yes"}, {"off", "--yes"},
+		{"show", n}, {"quote", n, "kumquat"}, {"status"}, {"shutdown"}, {"forget", "--session", "s2", "--yes"}, {"off", "--yes"},
 	} {
 		if _, stderr, code := c.run("", args...); code != 0 {
 			t.Errorf("history %v offline = %q, %d", args, stderr, code)
@@ -686,13 +761,16 @@ func TestHistoryUsesTheNetworkOnlyInSetup(t *testing.T) {
 	}
 }
 
-// Regression: hep searches with a model that is not the pinned one: a wrong
-// download, a file changed or cut short later.
+// Regression: a search takes its vectors from a model that is not the pinned one,
+// or fails because of it.
 func TestHistoryRefusesAnotherModel(t *testing.T) {
 	c := newChat(t)
 	c.transcript("s1", header("s1", "/src/shop"), person("a1", "the kumquat ledger"))
+	c.setup()
 
-	good, err := os.ReadFile(embedData + "tiny.safetensors")
+	weights := filepath.Join(c.dir(), "model", "model.safetensors")
+
+	good, err := os.ReadFile(weights) //nolint:gosec // G304: the fixture's own file.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -700,101 +778,20 @@ func TestHistoryRefusesAnotherModel(t *testing.T) {
 	changed := slices.Clone(good)
 	changed[len(changed)-1] ^= 1
 
-	c.answer = func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(changed)), Request: r}, nil
-	}
-
-	if _, stderr, code := c.run("y\n", "setup"); code != 1 || !strings.Contains(stderr, "not the one hep expects") {
-		t.Fatalf("setup with another model = %q, %d", stderr, code)
-	}
-
-	left, err := os.ReadDir(filepath.Join(c.dir(), "model"))
-	if err != nil || len(left) != 0 {
-		t.Fatalf("a refused download left %v, %v", left, err)
-	}
-
-	c.answer = nil
-
-	if _, stderr, code := c.run("", "setup"); code != 0 {
-		t.Fatalf("finishing the setup = %q, %d; want success without asking again", stderr, code)
-	}
-
-	weights := filepath.Join(c.dir(), "model", "model.safetensors")
 	for name, body := range map[string][]byte{"one bit": changed, "cut short": good[:len(good)/2]} {
 		if err := os.WriteFile(weights, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		if _, stderr, code := c.run(
-			"",
-			"search",
-			"ledger",
-		); code != 6 ||
-			!strings.Contains(stderr, "hep history setup") {
-			t.Errorf("search with a model with %s changed = %q, %d; want blocked", name, stderr, code)
+		if found := c.search("ledger"); found.Meaning || len(found.Hits) != 1 {
+			t.Errorf("search with a model with %s changed = %+v; want words only", name, found)
 		}
 	}
 
-	if _, stderr, code := c.run("", "setup"); code != 0 || len(c.search("ledger").Hits) != 1 {
-		t.Fatalf("setup did not repair the model: %q, %d", stderr, code)
-	}
-}
+	c.install()
 
-// interrupter cancels the command once it prints step.
-type interrupter struct {
-	cancel context.CancelFunc
-	step   string
-}
-
-func (i *interrupter) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte(i.step)) {
-		i.cancel()
-	}
-
-	return len(p), nil
-}
-
-// Regression: an interrupted first run loses or doubles messages, or leaves
-// some without a vector for good.
-func TestHistoryInterruptedSetup(t *testing.T) {
-	for name, step := range map[string]string{
-		"download": "Downloading the search model…", "read": "Reading the conversations…", "vectors": "Preparing the search by meaning…",
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := newChat(t)
-
-			lines := []string{header("s1", "/src/shop")}
-			for i := range 200 {
-				lines = append(lines, person(fmt.Sprintf("a%d", i), fmt.Sprintf("message %d about the queue", i)))
-			}
-
-			c.transcript("s1", lines...)
-
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-
-			c.stderr = &interrupter{cancel, step}
-
-			if _, stderr, code := c.runContext(ctx, "y\n", "setup"); code != 130 {
-				t.Fatalf("interrupted setup = %q, %d; want 130", stderr, code)
-			}
-
-			c.stderr = nil
-
-			if name == "vectors" {
-				if s := c.status(); s.Person != 200 || s.Pending == 0 || s.Pending == 200 {
-					t.Fatalf("after the interruption = %+v; want all messages and some vectors", s)
-				}
-			}
-
-			if _, stderr, code := c.run("", "setup"); code != 0 {
-				t.Fatalf("setup again = %q, %d", stderr, code)
-			}
-
-			if s := c.status(); s.Person != 200 || s.Passages != 200 || s.Pending != 0 {
-				t.Fatalf("after the second setup = %+v; want every message once, with its vector", s)
-			}
-		})
+	if found := c.search("ledger"); !found.Meaning {
+		t.Error("the right model is not used again")
 	}
 }
 
@@ -1144,59 +1141,18 @@ type historyQuoteJSON struct {
 	Evidence bool      `json:"evidence"`
 }
 
-// historyProcessEnv makes the test binary run one hep history command against
-// the home it names: several processes, as several agents are.
-const historyProcessEnv = "HEP_TEST_HISTORY_HOME"
-
-func runHistoryProcess(home string, args []string) int {
-	tiny := tinyModel()
-
-	return cli.Execute(context.Background(), &cli.Env{
-		Stdin:  strings.NewReader(""),
-		Stdout: os.Stdout, //nolint:forbidigo // a process of its own.
-		Stderr: os.Stderr, //nolint:forbidigo // a process of its own.
-		Source: config.Source{
-			"HOME": home,
-		},
-		AccountHome: home,
-		Keyring:     brokenRing{},
-		Terminal:    func(any) bool { return false },
-		History:     &cli.HistoryHooks{Model: tiny, Wait: time.Minute},
-	}, append([]string{"history"}, args...))
-}
-
 // Regression: agents that search at the same time, while messages arrive and a
 // session is forgotten, fail on a locked database, store a message twice, or
 // bring a forgotten one back.
 func TestHistorySeveralProcessesAtOnce(t *testing.T) {
-	c := newChat(t)
+	m := newMachine(t)
+	c := m.chat
 	path := c.transcript("s1", header("s1", "/src/shop"), person("a0", "kumquat 0"))
 	c.transcript("s2", header("s2", "/src/shop"), person("b0", "forgotten kumquat"))
 
-	setup := func(answers string, args ...string) int {
-		return cli.Execute(t.Context(), &cli.Env{
-			Stdin: strings.NewReader(
-				answers,
-			),
-			Stdout:      io.Discard,
-			Stderr:      io.Discard,
-			Source:      config.Source{"HOME": c.home},
-			AccountHome: c.home,
-			Keyring:     brokenRing{},
-			Terminal:    func(any) bool { return true },
-			History:     &cli.HistoryHooks{HTTP: &http.Client{Transport: todoRoundTripFunc(c.network)}, Model: c.model},
-		}, append([]string{"history"}, args...))
-	}
-	if code := setup("y\n", "setup"); code != 0 {
-		t.Fatalf("setup ended in %d", code)
-	}
+	m.find("kumquat")
 
-	process := func(args ...string) *exec.Cmd {
-		command := exec.CommandContext(t.Context(), os.Args[0], args...) //nolint:gosec // G204: this test binary.
-		command.Env = append(command.Environ(), historyProcessEnv+"="+c.home)
-
-		return command
-	}
+	process := m.command
 
 	const rounds, agents = 6, 4
 
@@ -1242,6 +1198,8 @@ func TestHistorySeveralProcessesAtOnce(t *testing.T) {
 			}
 		}
 	}
+
+	m.find("kumquat") // It may have to end the deletion.
 
 	out, err := process("status", "--json").Output()
 

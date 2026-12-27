@@ -1,0 +1,402 @@
+package cli_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/hepdevorg/hep-cli/internal/config"
+)
+
+// said puts a session with one message in a profile of omp's.
+func (c *chat) said(profile, id, entry, text string) string {
+	c.t.Helper()
+
+	agent := filepath.Join(c.home, ".omp", "profiles", profile, "agent")
+	if profile == "default" {
+		agent = filepath.Join(c.home, ".omp", "agent")
+	}
+
+	path := filepath.Join(agent, "sessions", "-src-shop", id+".jsonl")
+	c.write(path, header(id, "/src/shop")+"\n"+person(entry, text)+"\n")
+
+	return path
+}
+
+// asker runs history commands in this process, or through a background one.
+type asker struct {
+	*chat
+
+	hep func(args ...string) (stdout, stderr string, code int)
+}
+
+func bothWays(t *testing.T, test func(t *testing.T, a asker)) {
+	t.Helper()
+
+	t.Run("here", func(t *testing.T) {
+		c := newChat(t)
+		test(t, asker{c, func(args ...string) (string, string, int) { return c.run("", args...) }})
+	})
+	t.Run("background", func(t *testing.T) {
+		m := newMachine(t)
+		test(t, asker{m.chat, m.hep})
+	})
+}
+
+func (a asker) lists(question string) []string {
+	a.t.Helper()
+
+	stdout, stderr, code := a.hep("search", question)
+	if code != 0 {
+		a.t.Fatalf("search in %q = %q, %q, %d", a.profile, stdout, stderr, code)
+	}
+
+	var found []string
+
+	for line := range strings.Lines(stdout) {
+		if number, _, ok := strings.Cut(line, "  "); ok && strings.Contains(line, "kumquat") {
+			found = append(found, number)
+		}
+	}
+
+	return found
+}
+
+// Regression: an agent in one profile finds, shows, quotes, counts or forgets what
+// was said in another one.
+func TestHistoryProfilesAreSeparate(t *testing.T) {
+	bothWays(t, func(t *testing.T, a asker) {
+		a.said("default", "s1", "a1", "default kumquat")
+		a.said("hep", "s2", "a2", "hep kumquat")
+		a.said("client", "s3", "a3", "client kumquat")
+		// The same message in two profiles, as a copied session has it.
+		a.said("client", "s4", "a5", "copied kumquat")
+		a.said("hep", "s4", "a5", "copied kumquat")
+
+		a.profile = "client"
+		if got := a.lists("client kumquat"); len(got) != 2 {
+			t.Fatalf("the client's profile lists %v", got)
+		}
+
+		hidden := a.lists("client kumquat")
+		_, unknown, _ := a.hep("show", "99999")
+
+		a.profile = "hep"
+		if got := a.lists(
+			"client kumquat",
+		); len(got) != 2 ||
+			slices.ContainsFunc(hidden, func(n string) bool { return slices.Contains(got, n) }) {
+			t.Fatalf("hep's profile lists %v, the client's are %v", got, hidden)
+		}
+
+		for _, n := range hidden {
+			for _, args := range [][]string{{"show", n}, {"quote", n, "kumquat"}, {"show", n, "--json"}} {
+				if stdout, stderr, code := a.hep(args...); code != 3 || stdout != "" ||
+					args[len(args)-1] != "--json" && stderr != unknown {
+					t.Errorf(
+						"history %v in another profile = %q, %q, %d; want what a number of nothing gets",
+						args,
+						stdout,
+						stderr,
+						code,
+					)
+				}
+			}
+		}
+
+		if stdout, _, _ := a.hep("search", "copied kumquat"); strings.Contains(stdout, "also in") {
+			t.Errorf("it says that another profile has a copy: %q", stdout)
+		}
+
+		if stdout, _, _ := a.hep(
+			"status",
+		); strings.Contains(stdout, "client") ||
+			!strings.Contains(stdout, "Holds      2 messages") {
+			t.Errorf("status in hep's profile = %s", stdout)
+		}
+
+		for _, args := range [][]string{{"--session", "s3"}, {"--project", "/src/shpo"}} {
+			_, stderr, code := a.hep(append([]string{"forget", "--yes"}, args...)...)
+			if code != 3 || strings.Contains(stderr, "client") {
+				t.Errorf("forget %v = %q, %d", args, stderr, code)
+			}
+		}
+
+		if _, stderr, code := a.hep(
+			"search",
+			"kumquat",
+			"--profile",
+			"client",
+		); code != 6 ||
+			!strings.Contains(stderr, "linked_profiles") {
+			t.Errorf("another profile by name = %q, %d", stderr, code)
+		}
+
+		// Linked, both see each other; the third stays apart.
+		a.configure("linked_profiles:\n  - [omp/hep, omp/default]\n")
+
+		if got := a.lists("client kumquat"); len(got) != 3 {
+			t.Errorf("linked to the default profile it lists %v", got)
+		}
+
+		a.profile = "default"
+		if got := a.lists("client kumquat"); len(got) != 3 {
+			t.Errorf("the default profile lists %v", got)
+		}
+
+		a.profile = "client"
+		if got := a.lists("client kumquat"); !slices.Equal(got, hidden) {
+			t.Errorf("the client's profile lists %v; want %v", got, hidden)
+		}
+
+		if stdout, _, _ := a.hep(
+			"search",
+			"kumquat",
+			"--profile",
+			"omp/client",
+		); !strings.Contains(
+			stdout,
+			"client kumquat",
+		) {
+			t.Errorf("its own profile by name = %q", stdout)
+		}
+	})
+}
+
+// Regression: who asks is not told apart by the environment harnesses give.
+func TestHistoryWhoAsks(t *testing.T) {
+	c := newChat(t)
+	c.said("default", "s1", "a1", "default kumquat")
+	c.said("hep", "s2", "a2", "hep kumquat")
+	c.setup()
+
+	agent := filepath.Join(c.home, ".omp", "profiles", "hep", "agent")
+
+	for name, who := range map[string]struct {
+		env    config.Source
+		person bool
+		want   []string
+		code   int
+	}{
+		"omp's own directory":        {config.Source{"OMPCODE": "1", "CLAUDECODE": "1", "PI_CODING_AGENT_DIR": agent}, false, []string{"a2"}, 0},
+		"omp's default profile":      {config.Source{"OMPCODE": "1"}, false, []string{"a1"}, 0},
+		"an unknown agent directory": {config.Source{"OMPCODE": "1", "PI_CODING_AGENT_DIR": "/elsewhere"}, false, nil, 6},
+		"Claude Code":                {config.Source{"CLAUDECODE": "1"}, true, nil, 6},
+		"Claude Code inside omp":     {config.Source{"OMPCODE": "1", "CLAUDE_CODE_SESSION_ID": "x"}, false, nil, 6},
+		"Pi":                         {config.Source{"PI_CODING_AGENT_DIR": "/home/x/.pi/agent"}, false, nil, 6},
+		"a person's terminal":        {config.Source{}, true, []string{"a1", "a2"}, 0},
+		"a script":                   {config.Source{}, false, nil, 2},
+	} {
+		who.env["HOME"] = c.home
+		c.env = who.env
+
+		answers := ""
+		if who.person {
+			answers = "y\n"
+		}
+
+		stdout, stderr, code := c.run(answers, "search", "kumquat")
+
+		var got []string
+
+		for _, entry := range []string{"default", "hep"} {
+			if strings.Contains(stdout, entry+" kumquat") {
+				got = append(got, map[string]string{"default": "a1", "hep": "a2"}[entry])
+			}
+		}
+
+		if code != who.code || !slices.Equal(got, who.want) {
+			t.Errorf("%s = %v, %q, %d; want %v, %d", name, got, stderr, code, who.want, who.code)
+		}
+
+		if len(who.want) == 2 && !strings.Contains(stdout, "(omp/hep)") {
+			t.Errorf("%s: the list does not say whose each is: %q", name, stdout)
+		}
+	}
+
+	c.env = config.Source{"HOME": c.home}
+
+	if stdout, _, code := c.run(
+		"",
+		"search",
+		"kumquat",
+		"--profile",
+		"hep",
+	); code != 0 ||
+		strings.Contains(stdout, "default kumquat") {
+		t.Errorf("a script that names a profile = %q, %d", stdout, code)
+	}
+
+	if _, stderr, code := c.run("", "search", "kumquat", "--profile", "nobody"); code != 3 {
+		t.Errorf("an unknown profile = %q, %d", stderr, code)
+	}
+}
+
+// Regression: a mistake in history.yaml reads everything; or a change waits for
+// the next start, or leaves what it leaves out in the index.
+func TestHistoryConfiguration(t *testing.T) {
+	bothWays(t, func(t *testing.T, a asker) {
+		a.said("default", "s1", "a1", "default kumquat")
+		client := filepath.Join(a.home, "src", "client")
+		a.transcript("s2", header("s2", filepath.Join(client, "app")), person("a2", "client kumquat"))
+
+		for name, text := range map[string]string{
+			"an unknown key":      "exclude_project: [/src/client]\n",
+			"no YAML":             "exclude_projects: [\n",
+			"another type":        "exclude_projects: /src/client\n",
+			"two documents":       "enabled: true\n---\nenabled: false\n",
+			"an unknown harness":  "harnesses:\n  exclude: [clod]\n",
+			"a bare profile":      "linked_profiles: [[hep, hep-qa]]\n",
+			"a relative path":     "exclude_projects: [src/client]\n",
+			"it is turned off":    "enabled: false\n",
+			"an unknown sub-key":  "harnesses:\n  excluded: [omp]\n",
+			"a group of one":      "linked_profiles: [[omp/hep]]\n",
+			"a key written twice": "enabled: true\nenabled: false\n",
+		} {
+			a.configure(text)
+
+			if stdout, stderr, code := a.hep(
+				"search",
+				"kumquat",
+			); code != 6 || stdout != "" ||
+				!strings.Contains(stderr, "history.yaml") {
+				t.Errorf("%s: search = %q, %q, %d; want nothing read", name, stdout, stderr, code)
+			}
+
+			if stdout, _, code := a.hep("status"); code != 0 || !strings.Contains(stdout, "history.yaml") {
+				t.Errorf("%s: status = %q, %d", name, stdout, code)
+			}
+		}
+
+		if _, err := os.Stat(a.dir()); !os.IsNotExist(err) {
+			t.Fatalf("a wrong configuration left files: %v", err)
+		}
+
+		a.configure("# nothing yet\n")
+
+		numbers := a.lists("client kumquat")
+		if len(numbers) != 2 {
+			t.Fatalf("a search lists %v", numbers)
+		}
+
+		mine := ""
+
+		for _, n := range numbers {
+			if stdout, _, _ := a.hep("show", n); strings.Contains(stdout, "client kumquat") {
+				mine = n
+			}
+		}
+
+		// A mistake stops what runs already.
+		a.configure("exclude_projets: []\n")
+
+		if stdout, _, code := a.hep("show", mine); code != 6 || stdout != "" {
+			t.Errorf("show with a wrong configuration = %q, %d", stdout, code)
+		}
+
+		// The very next answer has the change, whichever it is, and the text is gone.
+		a.configure("exclude_projects:\n  - ~/src/client\n")
+
+		if stdout, stderr, code := a.hep("show", mine); code != 3 || stdout != "" {
+			t.Errorf("show of what was just left out = %q, %q, %d", stdout, stderr, code)
+		}
+
+		if a.plain && strings.Contains(a.inside(), "client kumquat") {
+			t.Error("what was left out is still in the files")
+		}
+
+		if got := a.lists("client kumquat"); len(got) != 1 {
+			t.Errorf("a search lists %v", got)
+		}
+
+		if s := a.status(); !slices.Equal(s.Excluded.Projects, []string{client}) {
+			t.Errorf("status lists %v as left out", s.Excluded.Projects)
+		}
+
+		a.configure("")
+
+		if got := a.lists("client kumquat"); len(got) != 2 {
+			t.Errorf("no longer left out, a search lists %v", got)
+		}
+
+		a.configure("harnesses:\n  exclude: [omp]\n")
+
+		if _, _, code := a.hep("show", mine); code == 0 || a.plain && strings.Contains(a.inside(), "umquat") {
+			t.Errorf("with omp left out show ended in %d", code)
+		}
+	})
+}
+
+// Regression: a history that hep's first version set up loses what was left out,
+// or a number someone noted down names another passage.
+func TestHistoryOfTheFirstVersion(t *testing.T) {
+	c := newChat(t)
+	c.plain = true
+	c.transcript("s1", header("s1", "/src/client"), person("a1", "client kumquat"))
+	c.transcript("s2", header("s2", "/src/shop"), person("a2", "shop kumquat"))
+	c.transcript("s3", header("s3", "/src/shop"), person("a3", "private kumquat"))
+	c.said("hep", "s4", "a4", "hep kumquat")
+	c.install()
+
+	for _, sql := range firstVersion {
+		c.sql(sql)
+	}
+
+	if err := os.Chmod(filepath.Join(c.dir(), "history.db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	found := c.search("kumquat")
+	if !slices.Equal(found.entries(), []string{"a2"}) || found.Hits[0].Number <= 41 {
+		t.Fatalf("a search lists %+v; want what was left out left out, and new numbers", found.Hits)
+	}
+
+	if s := c.status(); !slices.Equal(s.Excluded.Projects, []string{"/src/client"}) ||
+		!slices.Equal(s.Excluded.Sessions, []string{"s3"}) {
+		t.Errorf("status lists %+v", s.Excluded)
+	}
+
+	if strings.Contains(c.inside(), "old durian") {
+		t.Error("what the first version kept is still in the files")
+	}
+
+	if _, _, code := c.run("", "show", strconv.Itoa(41)); code != 3 {
+		t.Errorf("an old number ended in %d", code)
+	}
+}
+
+// firstVersion makes a database as hep v0.1.37 did.
+var firstVersion = []string{
+	"PRAGMA journal_mode=WAL",
+	"CREATE TABLE setting(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+	"CREATE TABLE excluded(kind TEXT, value TEXT, PRIMARY KEY(kind, value)) WITHOUT ROWID",
+	`CREATE TABLE session(
+	id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, path TEXT NOT NULL,
+	size INTEGER NOT NULL, modified INTEGER NOT NULL, read INTEGER NOT NULL, tail BLOB NOT NULL)`,
+	"CREATE TABLE place(session INTEGER, directory TEXT, PRIMARY KEY(session, directory)) WITHOUT ROWID",
+	`CREATE TABLE turn(
+	id INTEGER PRIMARY KEY, session INTEGER NOT NULL REFERENCES session, entry TEXT NOT NULL, part INTEGER NOT NULL,
+	position INTEGER NOT NULL, time INTEGER NOT NULL, kind TEXT NOT NULL, UNIQUE(session, entry, part))`,
+	"CREATE INDEX turn_position ON turn(session, position)",
+	"CREATE INDEX turn_entry ON turn(entry)",
+	`CREATE TABLE passage(
+	id INTEGER PRIMARY KEY AUTOINCREMENT, turn INTEGER NOT NULL REFERENCES turn, start INTEGER NOT NULL,
+	question TEXT NOT NULL, text TEXT NOT NULL)`,
+	"CREATE INDEX passage_turn ON passage(turn)",
+	"CREATE TABLE vector(passage INTEGER PRIMARY KEY, value BLOB NOT NULL)",
+	"CREATE TABLE pending(passage INTEGER PRIMARY KEY)",
+	`CREATE VIRTUAL TABLE word USING fts5(
+	question, text, content='passage', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2')`,
+	"INSERT INTO word(word, rank) VALUES('secure-delete', 1)",
+	"INSERT INTO setting VALUES('profile','default'),('sessions','/x'),('unfinished','1')",
+	"INSERT INTO excluded VALUES('project','/src/client'),('session','s3')",
+	"INSERT INTO session VALUES(1,'s2','/src/shop','/x/s2.jsonl',1,1,1,x'')",
+	"INSERT INTO turn VALUES(1,1,'a2',0,1,1,'message')",
+	"INSERT INTO passage VALUES(41,1,0,'','an old durian')",
+	"INSERT INTO word(rowid,question,text) VALUES(41,'','an old durian')",
+	"INSERT INTO pending VALUES(41)",
+	"PRAGMA user_version=1",
+}
