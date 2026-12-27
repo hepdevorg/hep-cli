@@ -38,7 +38,7 @@ type historyStatus struct {
 	Config   string   `json:"config"`
 	Reads    []string `json:"reads,omitempty"`
 	// Limit is the one profile the person chose with `hep history setup`, which
-	// hep had until v0.1.39.
+	// hep had until v0.1.41.
 	Limit    string            `json:"limited_to,omitempty"`
 	File     string            `json:"file,omitempty"`
 	Bytes    int64             `json:"file_bytes,omitempty"`
@@ -547,6 +547,11 @@ func (c historyCommands) allow(ctx context.Context, path string) error {
 		if bound.State, err = c.stateDir(); err != nil {
 			return err
 		}
+	}
+
+	// It begins anew, and so says what it reads again.
+	if err = os.Remove(dir + historyToldFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	bound.Config, bound.Moved = path, true

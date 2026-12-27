@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/hepdevorg/hep-cli/internal/daemon"
+	"github.com/hepdevorg/hep-cli/internal/history"
 )
 
 // eventually waits for something another process does.
@@ -117,7 +118,10 @@ func TestHistoryBackgroundSurvivesTheTerminal(t *testing.T) {
 func TestHistoryBackgroundAfterAKill(t *testing.T) {
 	m := newMachine(t)
 	m.transcript("s1", m.messages("s1", 0, 5)...)
-	m.find("kumquat")
+
+	if _, stderr, code := m.hep("search", "kumquat"); code != 0 || !strings.Contains(stderr, "from now on") {
+		t.Fatalf("the first search = %q, %d; want what it reads", stderr, code)
+	}
 
 	for range 3 {
 		before := m.pid()
@@ -867,7 +871,7 @@ func TestHistoryBackgroundObeysWhileItReads(t *testing.T) {
 	m.transcript("s1", lines...)
 	m.transcript("s2", m.messages("s2", 0, 5)...)
 	m.find("durian")
-	eventually(t, "it reads the client's conversation", func() bool { return m.status().Person > 0 })
+	eventually(t, "it reads the client's conversation", func() bool { return m.status().Person > 5 })
 
 	if s := m.status(); s.Person >= 3000 {
 		t.Fatal("everything is read already, so this shows nothing")
@@ -1259,5 +1263,66 @@ func TestHistoryBackgroundIsFoundWithOtherVariables(t *testing.T) {
 	); code != 0 || !strings.Contains(stdout, strconv.Itoa(pid)) ||
 		syscall.Kill(pid, 0) == nil {
 		t.Errorf("shutdown = %q, %d", stdout, code)
+	}
+}
+
+// Regression: the process answered before it had noted that it told the person what
+// it reads. Killed then, the next one says it again.
+func TestHistoryTellsOnceWhateverBecomesOfTheProcess(t *testing.T) {
+	m := newMachine(t)
+	m.transcript("s1", m.messages("s1", 0, 3000)...) // Its worker is at it for longer than the answer takes.
+	m.program.Wait = 1
+	m.save()
+
+	for i := range 3 {
+		stdout, stderr, code := m.hep("search", "kumquat")
+		if code != 0 || strings.Contains(stderr, "from now on") != (i == 0) {
+			t.Fatalf("search %d = %q, %q, %d", i, stdout, stderr, code)
+		}
+
+		if err := syscall.Kill(m.pid(), syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Regression: an answer deletes what is left out beside the process's worker, which
+// does the same, and gives up on its lock although nobody hangs.
+func TestHistoryAnswersWhileItsWorkerWrites(t *testing.T) {
+	m := newMachine(t)
+	m.transcript("s1", m.messages("s1", 0, 1)...)
+	m.transcript("s2", header("s2", "/src/client"), person("b1", "a durian"))
+	m.find("kumquat")
+
+	eventually(t, "it has nothing else to do", func() bool {
+		stdout, _, _ := m.hep("status")
+
+		return strings.Contains(stdout, "it does: nothing")
+	})
+
+	// A deletion that takes longer than an answer waits for a lock.
+	db := m.connect()
+	if err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+
+	released := make(chan error, 1)
+
+	go func() {
+		<-time.After(history.AnswerPatience + time.Second)
+
+		released <- errors.Join(db.Exec("ROLLBACK"), db.Close())
+	}()
+
+	m.configure("exclude_projects:\n  - /src/client\n")
+
+	stdout, stderr, code := m.hep("search", "durian")
+
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+
+	if code != 0 || strings.Contains(stdout, "a durian") || strings.Contains(m.inside(), "durian") {
+		t.Errorf("a search = %q, %q, %d; want an answer once the other is deleted", stdout, stderr, code)
 	}
 }

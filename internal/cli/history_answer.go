@@ -32,8 +32,6 @@ type historyAnswer struct {
 	Passages []*history.Shown `json:"passages,omitempty"`
 	Quoted   *history.Quoted  `json:"quoted,omitempty"`
 	Match    history.Match    `json:"match,omitempty"`
-	// First is whether this is the first answer since hep reads as it does now.
-	First bool `json:"first,omitempty"`
 }
 
 // historyRun is one answer's open history.
@@ -51,6 +49,23 @@ type historyRun struct {
 
 // open opens the history as policy has it.
 func (c historyCommands) open(
+	ctx context.Context, policy *historyPolicy, patience time.Duration,
+) (*historyRun, error) {
+	run, err := c.openToRead(ctx, policy, patience)
+	if err != nil {
+		return nil, err
+	}
+
+	// Whatever command comes next ends a deletion another process held up.
+	if err = run.Purge(); err != nil && !errors.Is(err, history.ErrDeletionPending) {
+		return nil, errors.Join(err, run.Close())
+	}
+
+	return run, nil
+}
+
+// openToRead is open without a write.
+func (c historyCommands) openToRead(
 	ctx context.Context, policy *historyPolicy, patience time.Duration,
 ) (*historyRun, error) {
 	dir, err := c.dir()
@@ -79,11 +94,6 @@ func (c historyCommands) open(
 	store.Disk = c.disk()
 	if policy != nil {
 		store.Left = policy.left
-	}
-
-	// Whatever command comes next ends a deletion another process held up.
-	if err = store.Purge(); err != nil && !errors.Is(err, history.ErrDeletionPending) {
-		return nil, errors.Join(err, store.Close())
 	}
 
 	return &historyRun{
@@ -185,7 +195,8 @@ func (c historyCommands) begin(ctx context.Context) error {
 }
 
 // answer answers ask here, in this process. In the background process, resident
-// does the reading and has the model; it is nil in a command.
+// does the reading and has the model, and it alone writes: an answer that did would
+// wait for the worker's lock. It is nil in a command.
 func (c historyCommands) answer(
 	ctx context.Context, ask *historyAsk, resident *historyResident,
 ) (answer *historyAnswer, err error) {
@@ -203,13 +214,17 @@ func (c historyCommands) answer(
 	// Who may see nothing still has what is left out now deleted below.
 	visible, refused := policy.visible(ask.Caller)
 
+	open := c.open
+
 	if resident != nil {
+		open = c.openToRead
+
 		if err = resident.obey(ctx, policy); err != nil {
 			return nil, err
 		}
 	}
 
-	run, err := c.open(ctx, policy, history.AnswerPatience)
+	run, err := open(ctx, policy, history.AnswerPatience)
 	if errors.Is(err, history.ErrNone) && refused != nil {
 		return nil, refused
 	}
@@ -233,19 +248,14 @@ func (c historyCommands) answer(
 	run.Visible = visible
 
 	// What the configuration leaves out since the last answer goes first.
-	forgotten, err := run.Enforce(policy.sources)
-	if err != nil {
-		return nil, err
+	if resident != nil {
+		err = resident.enforce(ctx, run)
+	} else {
+		err = run.enforce()
 	}
 
-	if forgotten > 0 {
-		if resident != nil {
-			resident.deleted()
-		}
-
-		if err = run.Purge(); err != nil && !errors.Is(err, history.ErrDeletionPending) {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
 	}
 
 	if refused != nil {
@@ -305,6 +315,20 @@ var errHistoryEmpty = exit.New(
 		"Nothing was written or downloaded",
 )
 
+// enforce deletes what is left out by now.
+func (r *historyRun) enforce() error {
+	forgotten, err := r.Enforce(r.policy.sources)
+	if err != nil || forgotten == 0 {
+		return err
+	}
+
+	if err = r.Purge(); errors.Is(err, history.ErrDeletionPending) {
+		return nil
+	}
+
+	return err
+}
+
 // historyFound is a search's answer.
 type historyFound struct {
 	Hits    []history.Hit     `json:"hits"`
@@ -339,9 +363,13 @@ func (r *historyRun) search(ctx context.Context, question string, resident *hist
 		return nil, err
 	}
 
-	if err = r.Purge(); errors.Is(err, history.ErrDeletionPending) {
-		found.Deleting = true
-	} else if err != nil {
+	if resident == nil {
+		if err = r.Purge(); err != nil && !errors.Is(err, history.ErrDeletionPending) {
+			return nil, err
+		}
+	}
+
+	if found.Deleting, err = r.Purging(); err != nil {
 		return nil, err
 	}
 
@@ -356,24 +384,8 @@ func (r *historyRun) search(ctx context.Context, question string, resident *hist
 		return nil, err
 	}
 
-	told, err := r.Setting(historyTold)
-
-	switch {
-	case err != nil || told != "" || r.busy:
-	case resident != nil:
-		return &historyAnswer{Found: found, First: resident.first()}, nil
-	default:
-		// Not written down, it is said once more.
-		if err = r.Set(historyTold, "1"); history.Busy(err) {
-			err = nil
-		}
-	}
-
-	return &historyAnswer{Found: found, First: told == ""}, err
+	return &historyAnswer{Found: found}, nil
 }
-
-// historyTold is the setting that stands once the person was told what hep reads.
-const historyTold = "told"
 
 // prepare takes in what is new, for as long as a command may take, and gives the
 // question's vector, nil without the model.

@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -303,10 +305,8 @@ func (c historyCommands) search() *cobra.Command {
 				return err
 			}
 
-			if answer.First {
-				if err = c.tell(cmd.Context(), cmd.ErrOrStderr()); err != nil {
-					return err
-				}
+			if err = c.tellOnce(cmd.Context(), cmd.ErrOrStderr()); err != nil {
+				return err
 			}
 
 			if jsonOutput(cmd) {
@@ -321,7 +321,26 @@ func (c historyCommands) search() *cobra.Command {
 	return cmd
 }
 
-// tell says once what hep history reads and where to change that.
+// tellOnce is tell for the first search. The command notes it before it ends: what
+// becomes of the background process must not matter.
+func (c historyCommands) tellOnce(ctx context.Context, w io.Writer) error {
+	dir, err := c.dir()
+	if err != nil {
+		return err
+	}
+
+	if _, err = os.Lstat(dir + historyToldFile); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	if err = c.tell(ctx, w); err != nil {
+		return err
+	}
+
+	return gateway.WritePrivate(dir+historyToldFile, nil)
+}
+
+// tell says what hep history reads and where to change that.
 func (c historyCommands) tell(ctx context.Context, w io.Writer) error {
 	policy, err := c.policy(ctx)
 	if err != nil {

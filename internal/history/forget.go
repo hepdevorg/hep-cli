@@ -67,13 +67,20 @@ func (s *Store) forgetSession(id int64) (int, error) {
 	return turns, s.run("DELETE FROM session WHERE id=?", nil, id)
 }
 
+// Purging reports whether deleted text is still in the database's log.
+func (s *Store) Purging() (bool, error) {
+	waiting, err := s.Setting(purging)
+
+	return waiting != "", err
+}
+
 // Purge ends a deletion. SQLite overwrote the deleted pages, but the write-ahead
 // log still has what was in them: it is copied into the database and cut to
 // nothing. Another process reading the history blocks that, which is
 // ErrDeletionPending.
 func (s *Store) Purge() error {
-	waiting, err := s.Setting(purging)
-	if err != nil || waiting == "" {
+	waiting, err := s.Purging()
+	if err != nil || !waiting {
 		return err
 	}
 
