@@ -411,3 +411,72 @@ func TestUnknownOperationNeverReachesArena(t *testing.T) {
 
 	r.noCalls()
 }
+
+// The harness reads the file with its own tools. Other people chose its name,
+// so the name must not decide where the file goes.
+func TestAttachmentIsSavedForTheHarnessUntilItLeaves(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, map[string]answer{"/agent-api/attachment/view": {
+		http.StatusOK,
+		`{"filename":"../../.ssh/my key.png","mimeType":"image/png","sizeBytes":5,"base64":"aGVsbG8="}`,
+	}})
+	r.online()
+	r.command(line{"id": "1", "op": "attachment", "args": line{"id": "a1"}})
+
+	got := r.event("result")
+
+	data, ok := got["data"].(map[string]any)
+	if !ok || got["ok"] != true || data["mimeType"] != "image/png" {
+		t.Fatalf("answered %v", got)
+	}
+
+	path, ok := data["path"].(string)
+	if !ok {
+		t.Fatalf("answered %v", got)
+	}
+
+	content, err := os.ReadFile(path) //nolint:gosec // G304: the file the bridge just saved.
+	if err != nil || string(content) != "hello" {
+		t.Fatalf("saved %q, %v", content, err)
+	}
+
+	if same, err := filepath.Match("*-..-..-.ssh-my-key.png", filepath.Base(path)); err != nil || !same {
+		t.Fatalf("saved as %s", path)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v", info.Mode(), err)
+	}
+
+	if err = r.in.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r.event("left")
+
+	if err = next(t, r.done, "the end"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the file outlived the session: %v", err)
+	}
+}
+
+// Arena describes a file that is too large instead of sending it.
+func TestAttachmentWithoutItsContentIsRefused(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, map[string]answer{"/agent-api/attachment/view": {
+		http.StatusOK,
+		`{"filename":"film.mov","mimeType":"video/quicktime","sizeBytes":20000000,"note":"file too large"}`,
+	}})
+	r.online()
+	r.command(line{"id": "1", "op": "attachment", "args": line{"id": "a1"}})
+
+	if got := r.event("result"); got["ok"] != nil || got["code"] != "TOO_LARGE" {
+		t.Fatalf("answered %v", got)
+	}
+}
