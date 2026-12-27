@@ -171,6 +171,36 @@ func TestNativeRegistryRefusalFromResolve(t *testing.T) {
 				"Run this command again when the scan has finished.", exit.Blocked,
 		},
 		{
+			"serious",
+			"pending",
+			[]reasonFixture{{"code": "serious_concern", "path": refusedSkillPath, "detail": "hides_from_user"}},
+			"hep: The skill pr is waiting for review in hepos Registry; AI models found that it tells the agent to hide " +
+				"something from you. Ask a workspace owner or admin to review it there, then run this command again.",
+			exit.Waiting,
+		},
+		{
+			"serious in a way newer than hep", "pending",
+			[]reasonFixture{{"code": "serious_concern"}},
+			"hep: The skill pr is waiting for review in hepos Registry; AI models found something serious in it. " +
+				"Ask a workspace owner or admin to review it there, then run this command again.",
+			exit.Waiting,
+		},
+		{
+			"not read in time",
+			"pending",
+			[]reasonFixture{{"code": "advice_unavailable", "path": refusedSkillPath}},
+			"hep: The skill pr is waiting for review in hepos Registry; the AI models that read skills could not read it " +
+				"in time. Ask a workspace owner or admin to review it there, then run this command again.",
+			exit.Waiting,
+		},
+		{
+			"too large to read", "pending",
+			[]reasonFixture{{"code": "too_large_to_read", "path": refusedSkillPath}},
+			"hep: The skill pr is waiting for review in hepos Registry; it is too large for AI models to read. " +
+				"Ask a workspace owner or admin to review it there, then run this command again.",
+			exit.Waiting,
+		},
+		{
 			"pending without reasons", "pending",
 			[]reasonFixture{},
 			"hep: The skill pr is not approved yet in hepos Registry. Run this command again once it is approved.",

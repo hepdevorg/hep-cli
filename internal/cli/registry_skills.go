@@ -1462,7 +1462,7 @@ func (s *artifactRun) announce(actions []registryAction, removals []registryRemo
 			continue
 		}
 
-		if err := showIdentity(indented{w}, a.Identity, a.Repo, a.Kind, a.Name); err != nil {
+		if err := showIdentity(indented{w}, a.Identity, a.Advice, a.Repo, a.Kind, a.Name); err != nil {
 			return err
 		}
 
@@ -1563,8 +1563,17 @@ func (s *artifactRun) document(plan *gateway.InstallPlan, actions []registryActi
 
 	for _, a := range actions {
 		entry := registryEntryReport{
-			Kind: a.Kind, Name: a.Name, Source: a.Source, Commit: a.Commit, Harnesses: a.Harnesses, State: a.state(),
-			Changed: a.done || s.flags.dryRun && a.pending(), Identity: a.Identity, Requires: a.requires,
+			Kind:      a.Kind,
+			Name:      a.Name,
+			Source:    a.Source,
+			Commit:    a.Commit,
+			Harnesses: a.Harnesses,
+			State:     a.state(),
+			Changed: a.done ||
+				s.flags.dryRun && a.pending(),
+			Identity: a.Identity,
+			Advice:   a.Advice,
+			Requires: a.requires,
 		}
 
 		if a.err != nil {

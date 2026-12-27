@@ -86,7 +86,8 @@ func TestChromeSaysWhatIsWhere(t *testing.T) {
 
 // TestMockupHelper catches a mockup a person can't point at inside the
 // review's sandbox, a click that both points and presses, and a helper that
-// speaks (or takes clicks) before the review asks.
+// speaks (or takes clicks) before the review asks. Also a reply shown where
+// its button was instead of where it is.
 func TestMockupHelper(t *testing.T) {
 	t.Parallel()
 
@@ -105,13 +106,14 @@ func TestMockupHelper(t *testing.T) {
 				let pressed = 0;
 				const save = document.querySelector("button");
 				save.onclick = () => { pressed++; };
-				const press = () => {
+				const press = (shiftKey) => {
 					const box = save.getBoundingClientRect();
 					save.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true, composed: true,
-						detail: 1, clientX: box.left + 30, clientY: box.top + 10}));
+						detail: 1, shiftKey, clientX: box.left + 30, clientY: box.top + 10}));
 				};
 				addEventListener("message", ({data}) => {
-					if (data === "press") press();
+					if (data === "press") press(false);
+					if (data === "shift press") press(true);
 					if (data === "scroll") scrollTo(0, 500);
 					if (data === "count") parent.postMessage({pressed}, "*");
 				});</script>`)
@@ -136,13 +138,29 @@ func TestMockupHelper(t *testing.T) {
 					frame.postMessage("count", "*");
 					await until((it) => it.pressed === 1);
 					const quiet = !said.some((it) => it.pointed);
+					// Trying it, only a press with Shift points, and only once asked.
+					frame.postMessage("shift press", "*");
+					frame.postMessage({hep: "point", v: 1, on: false, shift: true, pins: []}, "*");
+					frame.postMessage("press", "*");
+					frame.postMessage("shift press", "*");
+					await until((it) => it.pointed);
+					frame.postMessage("count", "*");
+					const {pressed: tried} = await until((it) => it.pressed > 1);
+					const once = said.filter((it) => it.pointed).length === 1;
+					said.length = 0;
 					frame.postMessage({hep: "point", v: 1, on: true, pins: []}, "*");
 					frame.postMessage("press", "*");
 					const {pointed} = await until((it) => it.pointed);
+					frame.postMessage({hep: "point", v: 1, on: true, show: "b", pins: [
+						{key: "a", number: 1, x: 5, y: 5, sent: true},
+						{key: "b", number: 2, x: 5, y: 2500, sent: true, reply: "done",
+							part: {role: "button", name: "Keep", mark: "button#save"}},
+					]}, "*");
+					const shown = await until((it) => it.pin);
 					said.length = 0;
 					frame.postMessage("count", "*");
 					const {pressed} = await until((it) => "pressed" in it);
-					await fetch("/report?" + new URLSearchParams({quiet, pressed, pointed: JSON.stringify(pointed)}));
+					await fetch("/report?" + new URLSearchParams({quiet, tried, once, pressed, shown: JSON.stringify(shown), pointed: JSON.stringify(pointed)}));
 				})();</script>`)
 		default:
 			http.NotFound(w, r)
@@ -176,9 +194,23 @@ func TestMockupHelper(t *testing.T) {
 			t.Errorf("pointed at %s", got.Get("pointed"))
 		}
 
-		if got.Get("quiet") != "true" || got.Get("pressed") != "1" {
-			t.Errorf("before being asked quiet=%s; presses while pointing and before: %s, want only the first",
-				got.Get("quiet"), got.Get("pressed"))
+		// The note was left on "Keep", since renamed and moved: its pin is on
+		// the button now, scrolled into view.
+		var shown struct {
+			Pin       string
+			Left, Top float64
+		}
+
+		if err := sonic.UnmarshalString(got.Get("shown"), &shown); err != nil || shown.Pin != "b" || shown.Left != 98 ||
+			shown.Top < 100 || shown.Top > 300 {
+			t.Errorf("the replied note shows at %s, %v", got.Get("shown"), err)
+		}
+
+		if got.Get("quiet") != "true" || got.Get("tried") != "3" || got.Get("once") != "true" ||
+			got.Get("pressed") != "3" {
+			t.Errorf("before being asked quiet=%s; presses the mockup got: %s tried, %s in all, want 3 and 3; "+
+				"only the asked-for Shift press pointed: %s", got.Get("quiet"), got.Get("tried"), got.Get("pressed"),
+				got.Get("once"))
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the mockup never said what was pointed at")

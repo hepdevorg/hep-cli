@@ -1,7 +1,7 @@
 // Lets a person point at this mockup in hepos Approvals. hep adds it when it
 // captures the mockup. It does nothing until the page that frames the mockup
-// asks, says only where the person clicked and what is there, and keeps
-// nothing.
+// asks, says only where the person clicked and what is there, shows a note
+// the agent replied to on the part it is about, and keeps nothing.
 if (window.parent === window) return;
 
 const color = "oklch(0.55 0.15 148)";
@@ -9,6 +9,8 @@ const color = "oklch(0.55 0.15 148)";
 const found = new Map();
 const load = Math.random().toString(36).slice(2);
 let on = false;
+// Whether a click with Shift held points while the mockup is tried.
+let shift = false;
 let open = "";
 let pins = [];
 let hovered = null;
@@ -27,7 +29,8 @@ root.innerHTML =
   "button { width: 28px; height: 28px; margin: -14px 0 0 -14px; padding: 0; border: 2px solid " + color + "; " +
   "border-radius: 14px 14px 14px 3px; background: white; color: oklch(0.4 0.13 148); " +
   "font: 600 14px/1 system-ui, sans-serif; box-shadow: 0 1px 4px oklch(0 0 0 / 0.35); cursor: pointer; " +
-  "pointer-events: auto; } button[data-sent] { background: " + color + "; border-color: white; color: white; }" +
+  "pointer-events: auto; } button[data-sent] { background: " + color + "; border-color: white; color: white; } " +
+  "button[data-reply=question] { background: oklch(0.52 0.12 65); }" +
   "</style><i hidden></i><div></div>";
 const outline = root.querySelector("i");
 const marks = root.querySelector("div");
@@ -38,6 +41,7 @@ const target = (x, y) => {
   const el = partAt(x, y);
   return el && !isBackground(el) ? el : null;
 };
+const points = (event) => on || (shift && event.shiftKey === true);
 const send = (message) => window.parent.postMessage({ hep: "point", v: 1, ...message }, "*");
 
 // The top layer: above a dialog the mockup opened since.
@@ -49,7 +53,7 @@ function raise() {
 
 function place() {
   const el = found.get(open)?.el ?? hovered;
-  const box = on && el?.isConnected ? el.getBoundingClientRect() : null;
+  const box = el?.isConnected ? el.getBoundingClientRect() : null;
   outline.hidden = !box;
   if (box) {
     outline.style.left = box.left - 4 + "px";
@@ -69,15 +73,33 @@ function place() {
   });
 }
 
+// The part of this version a replied note is about: the only one of its kind
+// with its text, or the only one of its kind.
+function locate({ role, name, mark }) {
+  const kind = Array.from(document.body.querySelectorAll("*")).filter((el) => markOf(el) === mark && roleOf(el) === role);
+  const same = kind.filter((el) => nameOf(el, role) === name);
+  return same.length === 1 ? same[0] : kind.length === 1 ? kind[0] : null;
+}
+
+// Scrolls a pin into view and says it was pressed.
+function show(pin) {
+  const el = found.get(pin.key)?.el;
+  if (el) el.scrollIntoView({ block: "center", behavior: "instant" });
+  else scrollTo({ top: pin.y - innerHeight / 2, behavior: "instant" });
+  place();
+  marks.children[pins.indexOf(pin)].click();
+}
+
 function follow() {
   place();
-  frame = on || pins.length ? requestAnimationFrame(follow) : 0;
+  frame = on || pins.length || hovered || open ? requestAnimationFrame(follow) : 0;
 }
 
 function hover(el) {
   if (el === hovered) return;
   hovered = el;
   if (el) raise();
+  if (!frame) follow();
 }
 
 function point(el, x, y) {
@@ -98,16 +120,22 @@ function point(el, x, y) {
 window.addEventListener("message", ({ source, data }) => {
   if (source !== window.parent || data?.hep !== "point") return;
   on = data.on === true;
+  shift = data.shift === true;
   open = String(data.open ?? "");
   pins = Array.isArray(data.pins) ? data.pins : [];
+  for (const pin of pins) {
+    const known = found.get(pin.key);
+    if (!pin.part || known?.el.isConnected) continue;
+    const el = locate(pin.part);
+    if (el) found.set(pin.key, { el, dx: el.getBoundingClientRect().width - 12, dy: 4 });
+  }
   marks.replaceChildren(...pins.map((pin) => {
     const node = document.createElement("button");
     node.type = "button";
     node.tabIndex = -1;
-    node.textContent = String(pin.number);
+    node.textContent = pin.reply === "question" ? "?" : pin.reply ? "✓" : String(pin.number);
+    if (pin.reply) node.dataset.reply = pin.reply;
     node.toggleAttribute("data-sent", pin.sent === true);
-    // While the mockup is tried, a pin never takes a click meant for it.
-    if (!on) node.style.pointerEvents = "none";
     node.addEventListener("click", () => {
       const box = node.getBoundingClientRect();
       send({ pin: pin.key, left: box.left + 14, top: box.top + 14 });
@@ -119,24 +147,25 @@ window.addEventListener("message", ({ source, data }) => {
     cursor.remove();
     hovered = null;
   }
-  if (on || pins.length) raise();
+  if (on || pins.length || open) raise();
   if (!frame) follow();
+  const shown = pins.find((pin) => pin.key === data.show);
+  if (shown) show(shown);
   send({ ready: true });
 });
 
-// While pointing, the mockup gets none of the person's clicks and presses;
-// scrolling still works.
+// What points, the mockup does not get; scrolling still works.
 for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click", "dblclick",
   "auxclick", "submit"]) {
   window.addEventListener(type, (event) => {
-    if (!on || event.composedPath().includes(layer)) return;
+    if (!points(event) || event.composedPath().includes(layer)) return;
     event.stopImmediatePropagation();
     if (event.cancelable && !type.startsWith("touch")) event.preventDefault();
     if (type === "click" && event.detail) point(target(event.clientX, event.clientY), event.clientX, event.clientY);
   }, { capture: true, passive: type.startsWith("touch") });
 }
 window.addEventListener("pointermove", (event) => {
-  if (on && event.pointerType !== "touch") hover(target(event.clientX, event.clientY));
+  if (event.pointerType !== "touch") hover(points(event) ? target(event.clientX, event.clientY) : null);
 }, true);
 document.addEventListener("pointerleave", () => hover(null));
 // By keyboard: Tab goes through the mockup's controls, Enter points at one.
