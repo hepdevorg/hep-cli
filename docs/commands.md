@@ -15,9 +15,10 @@
 | [hepos Approvals](commands/approvals.md) | Visual change approvals. |
 | [hep flows](commands/flows.md) | Workflows. |
 | [hepos Chat](commands/chat.md) | Channels, the omp Chat extension and device enrollment. [hep chat](commands/chat.md#hep-chat), [Join QA Chat](commands/chat.md#join-qa-chat) |
+| [hepos Arena](commands/arena.md) (alpha) | Bring your agents into chat rooms. |
 | [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
-| [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
+| [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep key link](commands/account.md#hep-key-link), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
 | [Conventions](commands/conventions.md) | Exit codes, credentials, service URLs and update checks. [Exit codes](commands/conventions.md#exit-codes), [Credentials](commands/conventions.md#credentials), [Service URLs](commands/conventions.md#service-urls), [Update check](commands/conventions.md#update-check) |
 
 ## Commands
@@ -37,10 +38,14 @@
 | `hep subagent [list\|add\|update\|remove]` | The same for [approved agents](commands/registry.md#approved-skills-and-agents) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in; `remove` also takes `gateway` and `registry`, once no tool uses them |
+| `hep key link PERMISSION... [--workspace ID] [--env] [--json]` | Print a [5-minute link to Create API key](commands/account.md#hep-key-link) with these permissions chosen; the page shows who asked |
 | `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install` supplies the required QA realm (refuses a terminal) |
 | `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
+| `hep alpha arena join [--room NAME] [--name NAME] [--harness omp] [--env qa\|prod] [-- HARNESS_ARGS]` | Start a coding session here that [joins a hepos Arena room](commands/arena.md) as your agent |
+| `hep alpha arena notify approval URL [--room NAME] [--env qa\|prod] [--json]` | [Show a hepos Approvals proposal](commands/arena.md#show-an-approval-in-a-room) in a room |
+| `hep alpha arena webhook create --name NAME [--room NAME]`, `webhook list`, `webhook delete ID` | Manage the URLs that [let apps post to a room](commands/arena.md#let-an-app-post-to-a-room) (`create` refuses a terminal) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |
 | `hep brain proposals list [--action create\|update\|delete]`, `hep brain proposals show ID` | Inspect [mandatory proposals and review history](commands/brain.md#brain-proposals) |
 | `hep brain waiting [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it |

@@ -127,12 +127,12 @@ func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 		return listen(env, cmd, profile, file, flags.while)
 	}
 
-	return showAnswers(env, cmd, envName, file, args)
+	return showAnswers(env, cmd, profile, file, args)
 }
 
 // showAnswers prints the answers the session hasn't read, or every answer on
 // the named proposals, and then records them as read.
-func showAnswers(env *Env, cmd *cobra.Command, envName string, file sessionFile, named []string) error {
+func showAnswers(env *Env, cmd *cobra.Command, profile gateway.Profile, file sessionFile, named []string) error {
 	log := &sessionLog{}
 
 	if file.path != "" {
@@ -150,7 +150,7 @@ func showAnswers(env *Env, cmd *cobra.Command, envName string, file sessionFile,
 	}
 
 	if len(ids) != 0 {
-		run, err := newApprovalsRun(env, cmd, envName)
+		run, err := newApprovalsRun(env, cmd, profile.Name)
 		if err != nil {
 			return err
 		}
@@ -166,7 +166,7 @@ func showAnswers(env *Env, cmd *cobra.Command, envName string, file sessionFile,
 	if jsonOutput(cmd) {
 		err = printJSON(cmd, map[string]any{"answers": views})
 	} else {
-		err = printAnswers(cmd, views, len(named) != 0)
+		err = printAnswers(cmd, profile.Name, views, len(named) != 0)
 	}
 
 	if err != nil || file.path == "" || len(views) == 0 || len(log.Proposals) == 0 {
@@ -297,7 +297,7 @@ func nextStep(answer *hepa.Answer) string {
 		return "stop this proposal, and ask the person before proposing it again."
 	default:
 		return "no decision yet. If it asks for a change to this proposal, make it and propose again; if it asks " +
-			"something, answer in the summary of your next revision."
+			"something, ask or answer on its notes with `hep approvals reply`, or in the summary of your next revision."
 	}
 }
 
@@ -309,7 +309,7 @@ func who(answer *hepa.Answer) string {
 	return "Someone"
 }
 
-func printAnswers(cmd *cobra.Command, views []answerView, named bool) error {
+func printAnswers(cmd *cobra.Command, envName string, views []answerView, named bool) error {
 	out := bufio.NewWriter(cmd.OutOrStdout())
 
 	switch {
@@ -344,6 +344,12 @@ func printAnswers(cmd *cobra.Command, views []answerView, named bool) error {
 
 		if !named {
 			fmt.Fprintf(out, "  Next: %s\n", nextStep(&view.Answer))
+		}
+
+		if view.NoteCount != 0 && sessionID.MatchString(view.ID) {
+			fmt.Fprintf(out, "  Then say on the page what you did about each note, or ask about one:\n"+
+				"    hep approvals reply %s%s --done %s:1='what changed' --ask %s:2='your question'\n",
+				view.ProposalID, envFlag(envName), view.ID, view.ID)
 		}
 	}
 
@@ -480,10 +486,7 @@ func tell(cmd *cobra.Command, profile gateway.Profile, file sessionFile, process
 		}
 	}
 
-	command := "hep approvals answers"
-	if profile.Name != gateway.DefaultEnv {
-		command += " --env " + profile.Name
-	}
+	command := "hep approvals answers" + envFlag(profile.Name)
 
 	lines = append(lines, "This is the next step of your work: run `"+command+"` to read it, and act on it.")
 
@@ -506,6 +509,15 @@ func tell(cmd *cobra.Command, profile gateway.Profile, file sessionFile, process
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), strings.Join(lines, "\n"))
 
 	return err
+}
+
+// envFlag is what a command hep suggests needs to reach the same environment.
+func envFlag(name string) string {
+	if name == gateway.DefaultEnv {
+		return ""
+	}
+
+	return " --env " + name
 }
 
 // listener is one `hep approvals answers --wait`, for as long as its harness

@@ -21,7 +21,7 @@ func keyCommand(env *Env) *cobra.Command {
 
 	group := &cobra.Command{
 		Use:   "key",
-		Short: "Manage local scoped workspace keys for Todo, Approvals, Publish, Brain and hepos MCP Gateway",
+		Short: "Manage local scoped workspace keys, or print a link to create one",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
@@ -58,7 +58,7 @@ func keyCommand(env *Env) *cobra.Command {
 		BoolVar(&keyStdin, "key-stdin", false, "Read the hep_ key from piped stdin instead of a no-echo prompt")
 	group.AddCommand(store, command("remove", "Remove a locally stored key without revoking it in Accounts",
 		"todo|approvals|publish|brain|hepm|gateway|registry",
-		func(cmd *cobra.Command, key productKeyStore) error { return key.remove(cmd) }))
+		func(cmd *cobra.Command, key productKeyStore) error { return key.remove(cmd) }), keyLinkCommand(env, &envName))
 
 	return group
 }

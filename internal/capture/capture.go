@@ -31,11 +31,15 @@ type Browser interface {
 	// Product names the browser and its version, such as "chrome/131.0.6778.85".
 	Product() string
 	// Shoot loads target (with ?theme=<theme>) at viewport and returns its
-	// PNG screenshot.
-	Shoot(ctx context.Context, target *url.URL, viewport Viewport, theme string) ([]byte, error)
+	// screenshot and what is where on it.
+	Shoot(ctx context.Context, target *url.URL, viewport Viewport, theme string) (Shot, error)
 	// Close stops the browser.
 	Close() error
 }
+
+// Shot is one capture: the PNG, and what is where on it (a JSON document),
+// so a person can point at a part of the picture.
+type Shot struct{ PNG, Parts []byte }
 
 // ErrRefused marks a page or a request the capture rules refuse.
 var ErrRefused = errors.New("capture")

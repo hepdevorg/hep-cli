@@ -78,6 +78,28 @@ removes it. Mockups (`--mockup-before`, `--mockup-after`) are static directories
 `index.html` as their only HTML file, lowercase `html js mjs css woff2 png webp jpg svg json`
 files at paths of letters, digits, `.`, `_` and `-`, within the api's size caps.
 
+People can point at what you captured. With each picture hep records what is where on it: each
+control, image and text, its name and what the code calls it, never what a field holds. To each
+mockup's `index.html` hep adds a small script, `hep-point.js`, that tells the review page what a
+person clicked, only once that page asks. Your own directory stays as it is. A note then says its
+place in words, in `hep approvals answers` too:
+
+```text
+1. On the button “Track your order” (after, desktop, light, at 412,380, button.track): Make it blue
+```
+
+Then say on the page what you did about each note, or ask about one you can't act on. The person sees
+each reply where they pointed, and can answer it there:
+
+```sh
+hep approvals reply checkout-redesign --done <answer ID>:1='It is blue now.' \
+  --ask <answer ID>:2='Between the rows, or a wider box?'
+```
+
+`hep approvals answers` shows the answer's ID; the number is the note's. Propose the new revision
+first: replies go on the current one. A question alone needs no new revision, and replying again to a
+note replaces the reply.
+
 To ask reviewers to **choose a design**, start each one with `--option` and its letter. The flags after
 it describe it: `--label` and `--after`, and optionally `--description` and `--mockup-after`. Keep
 `--before` and optionally `--mockup-before` for the common starting point:

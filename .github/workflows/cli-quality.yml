@@ -76,6 +76,10 @@ jobs:
         run: make need-vtc
       - run: make test
         env: *offline-go
+      - &print-test-log
+        name: Print the test log of a failed run
+        if: failure()
+        run: cat .vtc/runs/*/steps/*.log
       - run: make test-installer
 
   javascript-typecheck:
@@ -127,9 +131,7 @@ jobs:
       - *install-vtc
       - run: make ts-test
         env: *offline-go
-      - name: Print the test log of a failed run
-        if: failure()
-        run: cat .vtc/runs/*/steps/ts-test.log
+      - *print-test-log
 
   go-race:
     name: Go race tests
@@ -174,6 +176,7 @@ jobs:
           printf '%s\n' "$dir/bin" >> "$GITHUB_PATH"
       - run: make race
         env: *offline-go
+      - *print-test-log
 
   release:
     name: release reproducibility

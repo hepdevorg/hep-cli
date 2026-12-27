@@ -143,6 +143,13 @@ stays at 5 minutes, because an hour costs more to write.
   `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.
 - For Claude Code see [One-hour cache](setup.md#one-hour-cache).
 
+### Virtual Models in omp
+
+omp knows from a model's name what the model refuses. Claude Opus 5.6, for example, takes no `temperature` and no
+forced tool. A Virtual Model such as Anthropic Coding hides that name, so hep's extension reads from hepos which models
+may serve it, and applies omp's own rule for each of them. omp then sends only what all of them accept. For a forced
+tool, that means the model is offered the tool and chooses itself, as when you pick Claude Opus 5.6 directly.
+
 ### What omp tells hepos about its agents
 
 Some models, such as Anthropic Coding, can choose a model for each agent. For those, and only when hepos asks for it,

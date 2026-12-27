@@ -222,7 +222,10 @@ type (
 		By         string    `json:"by"`
 		Body       string    `json:"body"`
 		ImageCount int       `json:"image_count"`
-		Current    bool      `json:"current"`
+		// NoteCount is how many notes Body numbers, each on a spot of the
+		// page: a Reply names one as <ID>:<number>.
+		NoteCount int  `json:"note_count,omitempty"`
+		Current   bool `json:"current"`
 	}
 
 	// AnswerPage lists answers, oldest first. With More, read on since the
@@ -520,6 +523,47 @@ func (c *Client) FeedbackImages(ctx context.Context, id, revision, entry string)
 		"/feedback/"+url.PathEscape(entry), nil, nil, 0, "", &note)
 
 	return note.Images, err
+}
+
+// The kinds of Reply: what the agent did about a note, or what it asks.
+const (
+	ReplyDone     = "done"
+	ReplyQuestion = "question"
+	// MaxReplies bounds one Reply call, and MaxReplyText one reply's bytes.
+	MaxReplies   = 20
+	MaxReplyText = 1000
+)
+
+// Reply is what an agent says about one note a person left on the page. Note
+// is the answer's ID, a colon and the note's number in it.
+type Reply struct {
+	Note string `json:"note"`
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// Reply is PUT /v1/proposals/{id}/revisions/{revision}/replies: the console
+// shows each reply where the person pointed, with revision, which must be the
+// current one.
+func (c *Client) Reply(ctx context.Context, id, revision string, replies []Reply) error {
+	body, err := sonic.ConfigStd.Marshal(struct {
+		Replies []Reply `json:"replies"`
+	}{replies})
+	if err != nil {
+		return err
+	}
+
+	return c.call(
+		ctx,
+		requestTimeout,
+		http.MethodPut,
+		proposalPath(id)+"/revisions/"+url.PathEscape(revision)+"/replies",
+		nil,
+		bytes.NewReader(body),
+		int64(len(body)),
+		"application/json",
+		nil,
+	)
 }
 
 // Withdraw is POST /v1/proposals/{id}/withdraw.
