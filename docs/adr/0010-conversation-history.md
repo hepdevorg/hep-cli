@@ -136,6 +136,9 @@ passages read did nearly as well as a reranker model of 1 GB, and gave no false 
     show. Nothing listens on the network. A process of another build is replaced, a newer release never by an older one,
     and only equal builds exchange questions and answers.
 
+    *One of its goroutines writes.* An answer only reads, and has that one delete what is left out by now: two that write would
+    wait for each other's lock, and take the other for a process that hangs.
+
     *It holds nothing longer than needed.* Each answer opens the database and reads the key anew. After 30
     seconds without work, and at once after a deletion, the process executes itself again with its lock and socket: that is the
     one sure way in Go to give back every text, key and vector that was in memory. Measured with 10,000 messages: 257 MB while it

@@ -275,6 +275,38 @@ func (s *Store) forgetKnown(k *known, done *Progress) error {
 	})
 }
 
+// Due reports whether Enforce would forget something. It writes nothing.
+func (s *Store) Due(from Sources) (bool, error) {
+	sessions, err := s.sessions()
+	if err != nil {
+		return false, err
+	}
+
+	excluded, err := s.Excluded()
+	if err != nil {
+		return false, err
+	}
+
+	for i := range sessions {
+		k := &sessions[i]
+		if from.Sure && from.find(k.source) == nil {
+			return true, nil
+		}
+
+		directories, err := s.places(k.id)
+		if err != nil {
+			return false, err
+		}
+
+		out, err := excluded.LeavesOutSession(Session{ID: k.name, Directories: directories})
+		if err != nil && !errors.Is(err, ErrUnclear) || out {
+			return out, err
+		}
+	}
+
+	return false, nil
+}
+
 // Enforce forgets what is left out by now, without reading anything new. It
 // reports how many messages that were.
 func (s *Store) Enforce(from Sources) (int, error) {

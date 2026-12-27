@@ -66,7 +66,7 @@ shell can have, is refused with exit 6, and so is the first one when there is a 
 pass by. If you moved the file, run `hep history on` in your terminal. A command with another `XDG_DATA_HOME` is
 refused while `~/.local/share/hep` has a history or what one goes by. If you moved that, move all its `history*` files.
 
-**If you used `hep history setup`** (hep v0.1.37 to v0.1.39): it promised to read the one profile you chose and no other,
+**If you used `hep history setup`** (hep v0.1.37 to v0.1.41): it promised to read the one profile you chose and no other,
 and that stays so. `hep history status` shows it as `Limit`, and the first search after the update says it once. To
 read more, write `profiles` in history.yaml, for example `profiles: [all]`. What you left out stays left out;
 the conversations are read again, and passages get new numbers. If hep can't tell any more which profile you chose, it reads
@@ -244,7 +244,8 @@ directories and a command lacks them, it starts a history in the usual ones. (A 
 in `history-left-out.json` beside the history's directory from the start, and stays left out. When that is lost, or can't
 be read, hep reads nothing until you run `hep history on`, which says so and asks. `history-settings.json` there keeps which
 `history.yaml` the history goes by, the profile you chose with `hep history setup`, and the projects that hep has
-found, and where the background process keeps its files. `history.lock` is empty.
+found, and where the background process keeps its files. `history.lock` and
+`history.told` are empty.
 
 `hep history status` says whether it is on, what it holds and where, and what is left out.
 

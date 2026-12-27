@@ -40,9 +40,6 @@ type historyResident struct {
 	dirty atomic.Bool
 	// current is the reading that goes on; nil for none.
 	current atomic.Pointer[historyCycle]
-	// told is whether an answer said what hep reads, and telling whether the
-	// worker still has to write that down.
-	told, telling atomic.Bool
 }
 
 // historyCycle is one reading, with the configuration it goes by.
@@ -58,10 +55,12 @@ type historyWork struct {
 	// Words and All are the readings (historyResident.asked) that are in: words
 	// at first, then vectors.
 	Words, All int64
-	Step       string
-	Done, Of   int
-	Refresh    history.Progress
-	Err        error
+	// Kept are the readings before which everything left out was deleted.
+	Kept     int64
+	Step     string
+	Done, Of int
+	Refresh  history.Progress
+	Err      error
 
 	// changed is closed once another one took its place.
 	changed chan struct{}
@@ -175,17 +174,48 @@ func (r *historyResident) watch(ctx context.Context, policy *historyPolicy) func
 	}
 }
 
-// first reports whether the caller is to be told what hep reads. An answer never
-// writes to the history itself: it would wait for the worker.
-func (r *historyResident) first() bool {
-	if r.told.Swap(true) {
-		return false
+// enforce has the worker delete what is left out by now, and returns once that is
+// done.
+func (r *historyResident) enforce(ctx context.Context, run *historyRun) error {
+	due, err := run.Due(run.policy.sources)
+	if err != nil {
+		return err
 	}
 
-	r.telling.Store(true)
-	r.request()
+	if !due {
+		// What another process held up is for the worker, too.
+		if waiting, err := run.Purging(); err != nil || !waiting {
+			return err
+		}
 
-	return true
+		r.request()
+
+		return nil
+	}
+
+	n := r.request()
+
+	// Deleting comes first in a reading; one that goes on can take minutes.
+	if now := r.current.Load(); now != nil {
+		now.stop()
+	}
+
+	for {
+		work := r.work.Load()
+
+		switch {
+		case work.Err != nil && work.Words >= n:
+			return work.Err
+		case work.Kept >= n:
+			return nil
+		}
+
+		select {
+		case <-work.changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // deleted notes that text was deleted.
@@ -260,15 +290,24 @@ func (r *historyResident) cycle(ctx context.Context, policy *historyPolicy, n in
 
 	defer func() { err = errors.Join(err, run.Close()) }()
 
-	if r.telling.Swap(false) {
-		if err = run.Set(historyTold, "1"); err != nil {
-			return err
-		}
-	}
-
 	run.Check = r.watch(ctx, policy)
 
 	r.say(func(w *historyWork) { w.Step, w.Done, w.Of, w.Err = historyReading, 0, 0, nil })
+
+	forgotten, err := run.Enforce(policy.sources)
+	if forgotten > 0 {
+		r.deleted()
+	}
+
+	if err == nil {
+		err = run.Purge()
+	}
+
+	if err != nil && !errors.Is(err, history.ErrDeletionPending) {
+		return err
+	}
+
+	r.say(func(w *historyWork) { w.Kept = n })
 
 	refresh, err := run.Read(ctx, policy.sources, time.Time{}, func(done, all int) {
 		r.say(func(w *historyWork) { w.Done, w.Of = done, all })
