@@ -25,17 +25,40 @@ func (t todoCommands) show() *cobra.Command {
 		cmd        *cobra.Command
 	)
 
-	cmd = t.operation("show ID", "Show a task (lean unless --full is set)", 1, 1,
+	cmd = t.operation(
+		"show ID",
+		"Show an item (lean unless --full is set), and a plan with its comments and notes",
+		1,
+		1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
 			if !full {
+				read := c.Show
 				if body {
-					return c.ShowBody(ctx, args[0])
+					read = c.ShowBody
 				}
 
-				return c.Show(ctx, args[0])
+				item, err := read(ctx, args[0])
+				if err != nil || item.Kind != client.KindPlan {
+					return item, err
+				}
+
+				comments, err := todoComments(ctx, c, args[0], client.Comments{Comments: []client.Comment{}})
+
+				return todoPlan{Lean: item, Comments: comments.Comments, CommentsRevision: comments.Revision}, err
 			}
 
 			item, err := c.ShowFull(ctx, args[0])
+			if err == nil && item.Kind == client.KindPlan {
+				comments := client.Comments{Comments: item.Comments, Next: item.CommentsNext, Revision: item.Rev}
+				if comments.Next != 0 {
+					comments, err = todoComments(ctx, c, args[0], comments)
+				}
+
+				item.Comments, item.CommentsNext = comments.Comments, 0
+
+				return todoFullPlan{Item: item, CommentsRevision: comments.Revision}, err
+			}
+
 			if err != nil || item.Kind != client.KindDecision {
 				return item, err
 			}
@@ -48,7 +71,8 @@ func (t todoCommands) show() *cobra.Command {
 			return todoDecision{
 				Item: item, Inbox: profile.TodoConsole + "/inbox?decision=" + url.QueryEscape(item.ID),
 			}, nil
-		})
+		},
+	)
 	cmd.Flags().BoolVar(&body, "body", false, "Include the body")
 	cmd.Flags().BoolVar(&full, "full", false, "Include status, revision, links, comments and history")
 
@@ -361,32 +385,55 @@ func (t todoCommands) link() *cobra.Command {
 }
 
 func (t todoCommands) comment() *cobra.Command {
-	const use = "comment ID (TEXT | --file FILE)"
+	const use = "comment ID [TEXT | --file FILE] [--notes FILE]"
 
-	var text, file string
+	var (
+		text, file, notesFile string
+		notes                 []client.NewPlanNote
+	)
 
-	cmd := t.operation(use, "Post a comment on an item", 1, 2,
+	cmd := t.operation(use, "Post a comment on an item, with notes when it is a plan", 1, 2,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			id, err := c.Comment(ctx, args[0], text)
+			if len(notes) != 0 {
+				if err := todoTakesNotes(ctx, c, args[0]); err != nil {
+					return nil, err
+				}
+			}
+
+			id, err := c.Comment(ctx, args[0], client.NewComment{
+				Body: text, Harness: todoHarness(t.env.Source), Notes: notes,
+			})
 
 			return todoCommented{ID: id}, err
 		})
 	cmd.Flags().StringVar(&file, "file", "", "Read the comment from a text file (- for stdin)")
+	cmd.Flags().StringVar(&notesFile, "notes", "",
+		"JSON array of {revision, part, passage, before, after, text}, notes on passages of a plan (file or -)")
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) (err error) {
-		fromFile := cmd.Flags().Changed("file")
-		if fromFile == (len(args) == 2) {
+		fromFile, inline, noted := cmd.Flags().Changed("file"), len(args) == 2, cmd.Flags().Changed("notes")
+		if fromFile && inline || !fromFile && !inline && !noted {
 			return exit.New(exit.Usage, "usage: hep todo "+use)
 		}
 
-		if fromFile {
-			text, err = readTodoText(cmd, "file", file)
-
+		if err = todoOneStdin(file, notesFile); err != nil {
 			return err
 		}
 
-		text = args[1]
+		if inline {
+			text = args[1]
+		}
 
-		return nil
+		if fromFile {
+			if text, err = readTodoText(cmd, "file", file); err != nil {
+				return err
+			}
+		}
+
+		if noted {
+			notes, err = readTodoNotes(cmd, notesFile, text)
+		}
+
+		return err
 	}
 
 	return cmd

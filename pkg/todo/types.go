@@ -645,10 +645,12 @@ type PlanReview struct {
 }
 
 // Comments is a page of an item's comments and the cursor of the next page
-// (0 when this is the last).
+// (0 when this is the last). Revision is the plan's revision the places of its
+// notes are in: 0 when the item is no plan.
 type Comments struct {
 	Comments []Comment `json:"comments"`
 	Next     int64     `json:"next,omitempty"`
+	Revision int64     `json:"revision,omitempty"`
 }
 
 // Links is a page of an item's links and the offset of the next page (0
@@ -665,13 +667,121 @@ type Link struct {
 	To   string `json:"to"`
 }
 
-// Comment is one comment.
+// Who wrote a comment (Comment.Author).
+const (
+	AuthorPerson = "person"
+	AuthorAgent  = "agent"
+)
+
+// NewComment is a comment to append: Body, Notes (at most 20, on a plan only)
+// or both, at most 8,000 bytes in words when it has notes. Harness names the
+// harness of the agent writing it: a lowercase ID of 2 to 40 characters, such
+// as omp or claude-code. It is a label that grants nothing; a person's comment
+// takes none.
+type NewComment struct {
+	Body    string        `json:"body,omitempty"`
+	Harness string        `json:"harness,omitempty"`
+	Notes   []NewPlanNote `json:"notes,omitempty"`
+}
+
+// PartText is the part of a plan its body is (NewPlanNote.Part, PlanNote.Part).
+// Every other part is a criterion, named by its ID, such as AC-4.
+const PartText = "text"
+
+// NewPlanNote is a note (Text, at most 1,000 bytes) on a passage of a plan: the
+// exact source text of one part, at most 10,000 bytes, at any revision the
+// plan had. Before and After are the source text directly around it, at most
+// 1,000 bytes each: needed only where the part has the passage several times.
+type NewPlanNote struct {
+	Revision int64  `json:"revision"`
+	Part     string `json:"part"`
+	Passage  string `json:"passage"`
+	Before   string `json:"before,omitempty"`
+	After    string `json:"after,omitempty"`
+	Text     string `json:"text"`
+}
+
+// PlanNote is a note as its comment reads. ID is the comment's ID, a dot and
+// the note's number in it. Place is where the passage is in the plan's current
+// revision, nil when it changed, is gone or cannot be told from another.
+// Follows is the ID of the note it continues and Thread that of the note that
+// began their thread, empty when none, and Reply what an agent last said about
+// it. Passage is empty when the note that began the thread was redacted; Thread
+// stays.
+type PlanNote struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	Part     string `json:"part"`
+	Passage  string `json:"passage,omitempty"`
+	Text     string `json:"text"`
+	Place    *Place `json:"place,omitempty"`
+	Follows  string `json:"follows,omitempty"`
+	Thread   string `json:"thread,omitempty"`
+	Reply    *Reply `json:"reply,omitempty"`
+}
+
+// What a reply says (NewReply.Kind, Reply.Kind): what the agent did, or what
+// it needs to know.
+const (
+	ReplyDone     = "done"
+	ReplyQuestion = "question"
+)
+
+// NewReply is an agent's reply to a note: Kind is ReplyDone or ReplyQuestion,
+// Text at most 1,000 bytes and Harness as in NewComment.
+type NewReply struct {
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
+	Harness string `json:"harness,omitempty"`
+}
+
+// Reply is the one reply of a note. Author is always AuthorAgent.
+type Reply struct {
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	Actor string `json:"actor"`
+	// ActorName is the person's name when Actor is a user hepos Accounts knows.
+	ActorName string    `json:"actor_name,omitempty"`
+	Author    string    `json:"author"`
+	Harness   string    `json:"harness,omitempty"`
+	At        time.Time `json:"at"`
+}
+
+// Place is where a passage is in its part, in Unicode code points, End
+// exclusive. A criterion's part is its text, without its ID.
+type Place struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// Comment is one comment. Author is AuthorPerson, AuthorAgent or empty when
+// neither is known: hepos Todo's own comments (a system actor) and people's
+// from before authors were recorded, which read like their agents'. The Body
+// of a comment with Notes says them all in words; Text is what its author
+// wrote beside them, empty when nothing.
 type Comment struct {
-	ID       int64     `json:"id"`
-	Body     string    `json:"body"`
-	Actor    string    `json:"actor"`
-	At       time.Time `json:"at"`
-	Redacted bool      `json:"redacted,omitempty"`
+	ID    int64      `json:"id"`
+	Body  string     `json:"body"`
+	Text  string     `json:"text,omitempty"`
+	Notes []PlanNote `json:"notes,omitempty"`
+	// Answered is the answer to the plan's gate its notes were sent with.
+	Answered *CommentAnswer `json:"answered,omitempty"`
+	Actor    string         `json:"actor"`
+	// ActorName is the person's name when Actor is a user hepos Accounts knows.
+	ActorName string    `json:"actor_name,omitempty"`
+	Author    string    `json:"author,omitempty"`
+	Harness   string    `json:"harness,omitempty"`
+	At        time.Time `json:"at"`
+	Redacted  bool      `json:"redacted,omitempty"`
+}
+
+// CommentAnswer is the answer to a plan's gate a comment came with, as Answer
+// says it, and the revision of the plan the answer was for.
+type CommentAnswer struct {
+	Decision string `json:"decision"`
+	Answer   string `json:"answer"`
+	Label    string `json:"label"`
+	Revision int64  `json:"revision"`
 }
 
 // BriefQuery asks for a brief: Cursor is an earlier brief's (nil tells no

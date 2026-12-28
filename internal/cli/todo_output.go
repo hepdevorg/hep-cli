@@ -104,8 +104,15 @@ func printTodo(cmd *cobra.Command, result any) error {
 			text.WriteString("Next claim:\n")
 			writeTodoLean(&text, value.Next)
 		}
+	case todoPlan:
+		writeTodoPlacesRevision(&text, value.Rev, value.CommentsRevision)
+		writeTodoLean(&text, &value.Lean)
+		writeTodoPlanComments(&text, value.Comments)
 	case client.Item:
 		writeTodoItem(&text, &value)
+	case todoFullPlan:
+		writeTodoPlacesRevision(&text, value.Rev, value.CommentsRevision)
+		writeTodoItem(&text, &value.Item)
 	case todoDecision:
 		writeTodoItem(&text, &value.Item)
 		fmt.Fprintf(&text, "Answer in the console: %s\n", todoText(value.Inbox))
@@ -134,6 +141,8 @@ func printTodo(cmd *cobra.Command, result any) error {
 		fmt.Fprintf(&text, "%s %s %s\n", todoText(value.From), todoText(value.Type), todoText(value.To))
 	case todoCommented:
 		fmt.Fprintf(&text, "Comment %d\n", value.ID)
+	case todoReplies:
+		writeTodoReplies(&text, value.Replies)
 	case client.Asked:
 		writeTodoIDs(&text, "Decision", value.Decisions)
 
@@ -396,8 +405,13 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 		fmt.Fprintf(text, "More links at offset %d\n", item.LinksNext)
 	}
 
-	for _, comment := range item.Comments {
-		fmt.Fprintf(text, "Comment %d by %s: %s\n", comment.ID, todoText(comment.Actor), todoText(comment.Body))
+	if item.Kind == client.KindPlan {
+		writeTodoPlanComments(text, item.Comments)
+	} else {
+		for i := range item.Comments {
+			comment := &item.Comments[i]
+			fmt.Fprintf(text, "Comment %d by %s: %s\n", comment.ID, todoText(comment.Actor), todoText(comment.Body))
+		}
 	}
 
 	if item.CommentsNext != 0 {

@@ -437,13 +437,38 @@ func (c *Client) Unlink(ctx context.Context, from, to, kind string) error {
 }
 
 // Comment is POST /v1/items/{id}/comments: answers the comment ID.
-func (c *Client) Comment(ctx context.Context, id, body string) (int64, error) {
+func (c *Client) Comment(ctx context.Context, id string, comment NewComment) (int64, error) {
 	var out struct {
 		ID int64 `json:"id"`
 	}
 
 	return out.ID, c.do(ctx, http.MethodPost, "/v1/items/"+url.PathEscape(id)+"/comments", nil,
-		map[string]string{"body": body}, &out)
+		comment, &out)
+}
+
+// Reply is PUT /v1/notes/{note}/reply: an agent's one reply to the plan note
+// with this ID (PlanNote.ID), replacing the one it has.
+func (c *Client) Reply(ctx context.Context, note string, reply NewReply) error {
+	return c.do(ctx, http.MethodPut, "/v1/notes/"+url.PathEscape(note)+"/reply", nil, reply, nil)
+}
+
+// TakesReplies reports whether this API has Reply's route, and writes nothing.
+// A missing route and a missing note answer Reply alike; to a GET, which the
+// route does not take, only a missing route is 404 and not 405.
+func (c *Client) TakesReplies(ctx context.Context) (bool, error) {
+	err := c.do(ctx, http.MethodGet, "/v1/notes/0/reply", nil, nil, nil)
+
+	var problem *Error
+	if errors.As(err, &problem) {
+		switch problem.Status {
+		case http.StatusMethodNotAllowed:
+			return true, nil
+		case http.StatusNotFound:
+			return false, nil
+		}
+	}
+
+	return err == nil, err
 }
 
 // Ask is POST /v1/decisions: a decision set; answers the decision IDs and the
