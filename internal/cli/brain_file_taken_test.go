@@ -45,7 +45,7 @@ func TestBrainFileTakenNamesTheFileAndWhatToDo(t *testing.T) {
 		}},
 		{"capture", capture, []string{"capture", "--stdin"}},
 		{"promote", promote, []string{"capture", "--from", brainItemPath, "--to", "/company", "--stdin"}},
-		{"import", "", []string{"import", vault, "--map", mapping}},
+		{"import", "", []string{"import", "obsidian", vault, "--map", mapping}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

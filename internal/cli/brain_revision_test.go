@@ -659,7 +659,7 @@ func TestBrainImportNamesWithdrawnEntriesItReplaced(t *testing.T) {
 			`"created_at":"2026-12-23T19:00:00Z","withdrawn":[%q,%q,"not an id"]}`, revisionID, revisionID, other)
 	})
 
-	out, _ := brainExecute(t, env, "", exit.OK, "import", vault, "--map", mapping)
+	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", vault, "--map", mapping)
 	for _, want := range []string{"2 created", "hep brain show " + revisionID, "hep brain show " + other} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q: %s", want, out)

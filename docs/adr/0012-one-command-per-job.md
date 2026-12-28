@@ -10,10 +10,10 @@ a smaller hep that does everything it did.
 
 ## Decisions
 
-1. **Commands that do one job are one command.** What told them apart is an argument or a flag: `brain show PATH --raw`,
-   `brain recall` without a query, `brain search --like`, `brain report --as used|dispute|resolve|support`, `brain
-   waiting [ID] [--all]`, `brain scopes [PATH]`, `brain import SOURCE [--as …]`, `brain capture --from … --to …`,
-   `brain capture --template`, `todo list [WORDS] [--ready]`, `publish ls [WORDS]` and `publish fetch SLUG/PATH`.
+1. **Only commands that do the same job are merged.** What told them apart is an argument or a flag: `brain show PATH
+   --raw`, `brain recall` without a query, `brain search --like`, `brain report --as used|dispute|resolve|support`,
+   `brain waiting [ID] [--all]`, `brain scopes [PATH]`, `brain capture --from … --to …`, `brain capture --template`,
+   `todo list [WORDS] [--ready]`, `publish ls [WORDS]` and `publish fetch SLUG/PATH`.
 
 2. **One command goes, `publish open`, and no other operation.** The owner agreed to that one by name: it opened a
    Document's address in a browser, and `publish push` and `publish ls` (with `--state all` for unpublished ones)
@@ -27,14 +27,13 @@ a smaller hep that does everything it did.
 4. **A flag the chosen answer cannot take is refused, never left out.** `todo list WORDS --mine` or `publish ls WORDS
    --state all` exits 2: the API behind a search has no such filter, and a wider result must not pass for a narrow one.
 
-5. **hep looks, and asks where two fit.** `brain import` tells a vault from a repository by its files, and says what it
-   took the source for. Where two kinds fit, it exits 2 and asks for `--as`. A directory below a Git checkout is such a
-   case: taken for a vault, its uncommitted files would go to a shared scope unasked.
-
-6. **Skills and subagents stay apart.** `hep skills` and `hep subagent` share code but not a job: a subagent is not a
-   skill, the flags of the two differ, and so do the sources they come from. The owner refused to make `hep subagent` a
-   part of `hep skills`. `hep registry publish` stays too: a snapshot is a whole repository, which can hold both.
+5. **Different kinds, with different flags or sources, keep commands of their own,** also where they share code. The
+   owner decided it twice:
+   - `hep skills` and `hep subagent`: a subagent is not a skill, and the flags and sources of the two differ.
+     `hep registry publish` stays too, since a snapshot is a whole repository, which can hold both.
+   - `hep brain import obsidian`, `repo` and `adr`: a vault, a repository's Markdown and decision records. The command
+     names the kind, so hep never guesses what a source is.
 
 ## Consequences
 
-- The hepos plugin, skills and consoles that name an old form change with this release.
+- The hepos plugin and skills that name an old form change with this release.

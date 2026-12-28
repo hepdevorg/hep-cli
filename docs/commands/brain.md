@@ -575,32 +575,10 @@ changes are left out and counted on stderr. A failed export leaves no output.
 ## Import Markdown
 
 ```sh
-hep brain import ~/vault --map brain-map.yaml
-hep brain import . --as repo --map brain-map.yaml
-hep brain import https://github.com/acme/accounts --dir docs/adr --scope /projects/accounts
+hep brain import obsidian ~/vault --map brain-map.yaml
+hep brain import repo . --map brain-map.yaml
+hep brain import adr https://github.com/acme/accounts --dir docs/adr --scope /projects/accounts
 ```
-
-A source is one of three kinds:
-
-| `--as` | The source | What hep reads |
-|---|---|---|
-| `obsidian` | A local vault directory | The files on disk, without names starting with `.` |
-| `repo` | A GitHub repository: the root of a local checkout with a `github.com` origin, or an `https://github.com/OWNER/REPO` URL | The files committed at `HEAD`, not your uncommitted changes |
-| `adr` | A repository, as for `repo` | The same, every mapped file as a decision record |
-
-hep looks which one it is, and says on stderr what it took the source for:
-
-- `--dir` with `--scope` means `adr`.
-- A directory outside any Git checkout is `obsidian`.
-- A repository with a `--map` that has a `learning` or `preference` is `repo`, since decision records take
-  only decisions.
-
-Where two fit, hep imports nothing, exits 2 and asks for `--as`: a repository whose `--map` names only
-decisions or no kind (`repo` or `adr`), and a vault kept in Git (a directory with both `.obsidian` and
-`.git`). It does the same for a directory below a checkout's root, whose files may not be committed: give
-the root, or `--as obsidian` for the files on disk. `--as` also decides where hep would take the source
-for something else, such as `--as obsidian` for a checkout's files as they are on disk. `repo` and `adr`
-need Git. A URL is cloned without your Git credentials, so use a local checkout for a private repository.
 
 `--map` names a YAML file that says which source directory goes to which scope:
 
@@ -615,8 +593,15 @@ Directories must be distinct. `scope: /me` imports into your personal memory. A 
 before it took `/me` in imports gets your personal scope by its path instead; with a scoped key
 rather than your sign-in, hep finds it only once you have one personal note there (`hep brain
 write /me/learnings/NAME.md`). A refused import names the field, with each file's own path.
-`--dir` and `--scope` together import one directory of decision records without a `--map`; they
-don't go with one.
+`hep brain import obsidian` and
+`hep brain import repo` require `--map`. `hep brain import adr` takes `--map`, or `--dir` and
+`--scope` together (imported as decisions), not both.
+
+- `hep brain import obsidian` reads a local vault directory and skips names starting with `.`.
+- `hep brain import repo` and `hep brain import adr` need Git, and take the root of a local
+  checkout with a `github.com` origin or an `https://github.com/OWNER/REPO` URL. They read the
+  files committed at `HEAD`, not your uncommitted changes. A URL is cloned without your Git
+  credentials, so use a local checkout for a private repository.
 
 Only `.md` and `.markdown` files in mapped directories are sent, as UTF-8. A symlink (or, from
 Git, a submodule) in a mapped directory is refused. One import takes up to 256 files of at most

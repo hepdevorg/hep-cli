@@ -88,7 +88,7 @@ func TestBrainImportStatesTheVersionItReplaces(t *testing.T) {
 		writeBrainTransferFixture(t, root, "notes/note.md", fmt.Sprintf("# Note\n\nVersion %d.\n", text))
 
 		out, stderr := brainExecute(t, env, "", want,
-			append([]string{"import", root, "--map", mapping}, flags...)...)
+			append([]string{"import", "obsidian", root, "--map", mapping}, flags...)...)
 
 		return out + stderr
 	}
@@ -154,7 +154,7 @@ func TestBrainImportGoesOnWhenItCannotNoteItsVersions(t *testing.T) {
 
 	writeBrainTransferFixture(t, filepath.Join(env.AccountHome, ".local", "state", "hep"), "brain", "in the way")
 
-	out, stderr := brainExecute(t, env, "", exit.OK, "import", root, "--map", mapping)
+	out, stderr := brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
 	if !strings.Contains(out, "1 created") || !strings.Contains(stderr, "couldn't note which versions") {
 		t.Fatalf("%s\n%s", out, stderr)
 	}
@@ -179,7 +179,7 @@ func TestBrainImportsOfTwoVaultsWithOneNameStayApart(t *testing.T) {
 		}
 
 		writeBrainTransferFixture(t, vault, "note.md", fmt.Sprintf("# Note\n\nVault %d.\n", at))
-		brainExecute(t, env, "", want, "import", vault, "--map", mapping)
+		brainExecute(t, env, "", want, "import", "obsidian", vault, "--map", mapping)
 	}
 }
 
@@ -213,7 +213,7 @@ func TestBrainImportNotesFollowXDGStateHome(t *testing.T) {
 		t.Helper()
 
 		writeBrainTransferFixture(t, root, "note.md", fmt.Sprintf("# Note\n\nVersion %d.\n", version))
-		out, stderr := brainExecute(t, env, "", want, "import", root, "--map", mapping)
+		out, stderr := brainExecute(t, env, "", want, "import", "obsidian", root, "--map", mapping)
 
 		return out + stderr
 	}
@@ -288,7 +288,7 @@ func TestBrainImportIntoMe(t *testing.T) {
 	mapping := writeBrainTransferFixture(t, t.TempDir(), "map.yaml", "mappings:\n- directory: .\n  scope: /me\n")
 	writeBrainTransferFixture(t, root, "note.md", "# Note\n")
 
-	out, _ := brainExecute(t, env, "", exit.OK, "import", root, "--map", mapping)
+	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
 	if scope := <-sent; scope != "/me" || !strings.Contains(out, " 1 duplicate,") {
 		t.Errorf("brains#125 got %q: %s", scope, out)
 	}
@@ -296,13 +296,13 @@ func TestBrainImportIntoMe(t *testing.T) {
 	// An older Brain, and a key that names no person: the scope Brain lists.
 	older.Store(true)
 
-	_, stderr := brainExecute(t, env, "", exit.NotFound, "import", root, "--map", mapping)
+	_, stderr := brainExecute(t, env, "", exit.NotFound, "import", "obsidian", root, "--map", mapping)
 	if <-sent != "/me" || !strings.Contains(stderr, "hep brain write /me/learnings/NAME.md") {
 		t.Errorf("no personal scope = %s", stderr)
 	}
 
 	person.Store(true)
-	brainExecute(t, env, "", exit.OK, "import", root, "--map", mapping)
+	brainExecute(t, env, "", exit.OK, "import", "obsidian", root, "--map", mapping)
 
 	if first, second := <-sent, <-sent; first != "/me" || second != personal {
 		t.Errorf("older Brain got %q, then %q", first, second)
@@ -329,7 +329,7 @@ func TestBrainImportNamesTheRefusedFile(t *testing.T) {
 	)
 	writeBrainTransferFixture(t, root, "broken.md", "---\n: :\n---\n")
 
-	_, stderr := brainExecute(t, env, "", exit.Usage, "import", root, "--map", mapping)
+	_, stderr := brainExecute(t, env, "", exit.Usage, "import", "obsidian", root, "--map", mapping)
 	if !strings.Contains(stderr, "nothing was imported; Brain names files[0].markdown (broken.md)") ||
 		strings.Contains(stderr, "YAML") {
 		t.Errorf("refusal = %s", stderr)

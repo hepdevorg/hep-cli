@@ -99,10 +99,7 @@ func (req *brainImportRequest) repository(ctx context.Context, env *Env, source 
 
 		git, statErr := os.Lstat(filepath.Join(root, ".git"))
 		if statErr != nil || (!git.IsDir() && !git.Mode().IsRegular()) {
-			return exit.New(
-				exit.Usage,
-				"provide the root of a local Git checkout, or use --as obsidian for a plain directory",
-			)
+			return exit.New(exit.Usage, "provide the root of a local Git checkout")
 		}
 	}
 
@@ -148,11 +145,7 @@ func (req *brainImportRequest) repository(ctx context.Context, env *Env, source 
 
 		req.Source = strings.ToLower(brainOriginRepository(string(origin)))
 		if !validBrainRepo(req.Source) {
-			return exit.New(
-				exit.Usage,
-				"the local Git checkout must have a GitHub origin; use --as obsidian to import "+
-					"its files from disk",
-			)
+			return exit.New(exit.Usage, "the local Git checkout must have a GitHub origin")
 		}
 	}
 

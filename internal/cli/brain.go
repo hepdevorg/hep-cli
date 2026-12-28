@@ -84,7 +84,7 @@ func brainCommand(env *Env) *cobra.Command {
 		c.lifecycle("restore", "Restore a retired personal item by stable ID"),
 		c.lifecycle("confirm", "Confirm that an item is still true"),
 		c.health(),
-		c.importMarkdown(),
+		c.imports(),
 		c.exports(),
 		c.renderCredentials(),
 		c.api(),

@@ -61,7 +61,6 @@
 | `hep brain capture --from PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
 | `hep brain report --as used\|dispute\|resolve\|support --stdin` | [Report](commands/brain.md#report-brain-evidence) that you used an exact revision, a dispute, a resolved objection, or evidence for an entry that waits |
 | `hep brain findings --stdin` | [Report a machine finding](commands/brain.md#report-brain-evidence) with an automation key |
-| `hep brain import SOURCE [--as obsidian\|repo\|adr]` | [Import a vault's or a repository's Markdown](commands/brain.md#import-markdown) |
 | `hep brain activity [--involvement authored\|evaluated\|readable] [--since INSTANT\|DURATION] [--cursor CURSOR] [--limit N]` | [Read changes](commands/brain.md#brain-activity-and-revert-previews) to entries you are involved in or can read |
 | `hep brain revert-preview --session-id UUID` | [Inspect a possible revert](commands/brain.md#brain-activity-and-revert-previews) without applying it |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
