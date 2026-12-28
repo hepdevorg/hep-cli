@@ -55,60 +55,116 @@ func (t todoCommands) show() *cobra.Command {
 	return cmd
 }
 
+// todoListing is what `hep todo list` was asked for. It has three answers:
+// rows, the ready queue with --ready, and a search with words, a status or a
+// kind that has no rows.
+type todoListing struct {
+	rows          client.RowQuery
+	status        string
+	closedSince   string
+	after, limit  int
+	ready, search bool
+}
+
 func (t todoCommands) list() *cobra.Command {
-	var (
-		query       client.RowQuery
-		closedSince string
-		after       int
-	)
+	var l todoListing
 
-	cmd := t.operation("list", "List plans, tasks and sub-tasks whatever their status", 0, 0,
-		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
-			return c.Rows(ctx, query, after)
+	cmd := t.operation("list [WORDS]", "List plans, tasks and sub-tasks, ready work, or what matches your words", 0, 1,
+		func(ctx context.Context, c *client.Client, args []string) (any, error) {
+			switch {
+			case l.ready:
+				return c.Ready(ctx, l.rows.Filter, l.after, l.limit)
+			case l.search:
+				query := client.SearchQuery{Kind: l.rows.Kind, Status: l.status, Filter: l.rows.Filter}
+				if len(args) != 0 {
+					query.Query = args[0]
+				}
+
+				return c.Search(ctx, query, l.after)
+			default:
+				return c.Rows(ctx, l.rows, l.after)
+			}
 		})
-	cmd.Long = "List plans, tasks and sub-tasks whatever their status, one row each, last updated first. " +
-		"Without --assignee or --mine, only unassigned items and your own are listed; --assignee any lists everyone's."
+	cmd.Long = "List plans, tasks and sub-tasks whatever their status, one row each, last updated first.\n\n" +
+		"--ready lists the ready queue instead, in claim order: what can be claimed now, so nothing closed.\n\n" +
+		"WORDS, --status, or a --kind of board, decision or external search instead: items whose title or body has " +
+		"the words, last updated first, each with its ID and title. Without --kind, a search covers every kind, " +
+		"boards, decisions and external items too; '' as WORDS matches them all.\n\n" +
+		"Closed items are listed too, but for --ready: leave them out with --open, or in a search pick a --status. " +
+		"Without --assignee, all three list only unassigned items and your own (with --mine, every item you hold); " +
+		"--assignee any lists everyone's."
 	flags := cmd.Flags()
-	todoFilterFlags(flags, &query.Filter)
-	flags.StringVar(&query.Kind, "kind", "", "Only this kind (plan, task or subtask)")
-	flags.BoolVar(&query.Mine, "mine", false, "Only the items you hold a live claim on")
-	flags.BoolVar(&query.Open, "open", false, "Leave out closed items")
-	flags.StringVar(&closedSince, "closed-since", "",
+	todoFilterFlags(flags, &l.rows.Filter)
+	flags.BoolVar(&l.ready, "ready", false, "List the ready queue, without claiming anything")
+	flags.StringVar(&l.rows.Kind, "kind", "",
+		"Only this kind: plan, task or subtask; board, decision and external search")
+	flags.StringVar(&l.status, "status", "",
+		"Search only this status, by name or category (open, in_progress, blocked or closed)")
+	flags.BoolVar(&l.rows.Mine, "mine", false, "Only the items you hold a live claim on")
+	flags.BoolVar(&l.rows.Open, "open", false, "Leave out closed items")
+	flags.StringVar(&l.closedSince, "closed-since", "",
 		"Of the closed items, only those closed at or after an RFC3339 timestamp")
-	flags.StringSliceVar(&query.With, "with", nil, "What each row adds: refs, resolution (comma-separated or repeated)")
-	flags.IntVar(&after, "after", 0, "Offset for the next page")
+	flags.StringSliceVar(
+		&l.rows.With,
+		"with",
+		nil,
+		"What each row adds: refs, resolution (comma-separated or repeated)",
+	)
+	flags.IntVar(&l.after, "after", 0, "Offset for the next page")
+	flags.IntVar(&l.limit, "limit", 0, "With --ready: page size (server default when omitted, at most 50)")
 
-	cmd.PreRunE = func(cmd *cobra.Command, _ []string) (err error) {
-		if after < 0 {
-			return exit.New(exit.Usage, "--after must be nonnegative")
-		}
-
-		switch query.Kind {
-		case "", client.KindPlan, client.KindTask, client.KindSubtask:
-		default:
-			return exit.New(exit.Usage, "--kind must be plan, task or subtask")
-		}
-
-		for _, with := range query.With {
-			if with != "refs" && with != "resolution" {
-				return exit.New(exit.Usage, "--with takes refs and resolution")
-			}
-		}
-
-		if cmd.Flags().Changed("closed-since") {
-			if query.Open {
-				return exit.New(exit.Usage, "--open and --closed-since cannot be combined")
-			}
-
-			if query.ClosedSince, err = time.Parse(time.RFC3339, closedSince); err != nil {
-				return exit.New(exit.Usage, "--closed-since must be an RFC3339 timestamp")
-			}
-		}
-
-		return nil
-	}
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) error { return l.check(cmd.Flags(), args) }
 
 	return cmd
+}
+
+// check settles which answer the flags and words ask for, and refuses the ones
+// it does not take.
+func (l *todoListing) check(flags *pflag.FlagSet, args []string) error {
+	if l.after < 0 || l.limit < 0 || l.limit > 50 {
+		return exit.New(exit.Usage, "--after must be nonnegative and --limit must be between 0 and 50")
+	}
+
+	l.search = len(args) != 0 || flags.Changed("status")
+
+	switch l.rows.Kind {
+	case "", client.KindPlan, client.KindTask, client.KindSubtask:
+	case client.KindBoard, client.KindDecision, client.KindExternal:
+		l.search = true
+	default:
+		return exit.New(exit.Usage, "--kind must be board, plan, task, subtask, decision or external")
+	}
+
+	rowsOnly := flags.Changed("mine") || flags.Changed("open") || flags.Changed("closed-since") || flags.Changed("with")
+
+	switch {
+	case l.ready && (l.search || rowsOnly || flags.Changed("kind")):
+		return exit.New(exit.Usage, "--ready takes the queue filters, --after and --limit only")
+	case !l.ready && flags.Changed("limit"):
+		return exit.New(exit.Usage, "--limit goes with --ready")
+	case l.search && rowsOnly:
+		return exit.New(exit.Usage, "--mine, --open, --closed-since and --with do not go with words, --status or a "+
+			"--kind of board, decision or external; pick a --status instead")
+	}
+
+	for _, with := range l.rows.With {
+		if with != "refs" && with != "resolution" {
+			return exit.New(exit.Usage, "--with takes refs and resolution")
+		}
+	}
+
+	if flags.Changed("closed-since") {
+		if l.rows.Open {
+			return exit.New(exit.Usage, "--open and --closed-since cannot be combined")
+		}
+
+		var err error
+		if l.rows.ClosedSince, err = time.Parse(time.RFC3339, l.closedSince); err != nil {
+			return exit.New(exit.Usage, "--closed-since must be an RFC3339 timestamp")
+		}
+	}
+
+	return nil
 }
 
 func (t todoCommands) create() *cobra.Command {
@@ -428,43 +484,6 @@ func (t todoCommands) wait() *cobra.Command {
 		}
 
 		return nil
-	}
-
-	return cmd
-}
-
-func (t todoCommands) search() *cobra.Command {
-	var (
-		query client.SearchQuery
-		after int
-	)
-
-	cmd := t.operation("search [QUERY]", "Search Todo items", 0, 1,
-		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			if len(args) != 0 {
-				query.Query = args[0]
-			}
-
-			return c.Search(ctx, query, after)
-		})
-	todoFilterFlags(cmd.Flags(), &query.Filter)
-	cmd.Flags().StringVar(&query.Kind, "kind", "",
-		"Only this kind (board, plan, task, subtask, decision or external)")
-	cmd.Flags().StringVar(&query.Status, "status", "",
-		"Only this status, by name or category (open, in_progress, blocked or closed)")
-	cmd.Flags().IntVar(&after, "after", 0, "Offset for the next page")
-	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
-		if after < 0 {
-			return exit.New(exit.Usage, "--after must be nonnegative")
-		}
-
-		switch query.Kind {
-		case "", client.KindBoard, client.KindPlan, client.KindTask, client.KindSubtask, client.KindDecision,
-			client.KindExternal:
-			return nil
-		}
-
-		return exit.New(exit.Usage, "--kind must be board, plan, task, subtask, decision or external")
 	}
 
 	return cmd

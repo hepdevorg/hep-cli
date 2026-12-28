@@ -80,7 +80,7 @@ func renewingProcess() {
 		//nolint:forbidigo // stdout is for the answers above.
 		Stdout: os.Stderr, Stderr: os.Stderr,
 		Source: config.FromEnviron(), Keyring: noKeyring{}, AccountHome: home,
-	}, []string{"todo", "ready", "--env", "qa"}))
+	}, []string{"todo", "list", "--ready", "--env", "qa"}))
 }
 
 // renewal is a hep process that is renewing its sign-in at a local issuer,

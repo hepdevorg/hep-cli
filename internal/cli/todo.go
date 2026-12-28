@@ -37,7 +37,6 @@ func todoCommand(env *Env) *cobra.Command {
 	commands := todoCommands{env: env, envName: &envName}
 	group.AddCommand(
 		commands.prime(),
-		commands.ready(),
 		commands.list(),
 		commands.claim(),
 		commands.heartbeat(),
@@ -50,7 +49,6 @@ func todoCommand(env *Env) *cobra.Command {
 		commands.comment(),
 		commands.ask(),
 		commands.wait(),
-		commands.search(),
 		commands.notifications(),
 	)
 
@@ -104,30 +102,6 @@ func todoFilterFlags(flags *pflag.FlagSet, filter *client.Filter) {
 	flags.StringSliceVar(&filter.Labels, "labels", nil, "Required labels (comma-separated or repeated)")
 	flags.StringSliceVar(&filter.Skills, "skills", nil, "Your available skills (comma-separated or repeated)")
 	flags.StringVar(&filter.Assignee, "assignee", "", "Assignee (any, user:ID or key:ID)")
-}
-
-func (t todoCommands) ready() *cobra.Command {
-	var (
-		filter       client.Filter
-		after, limit int
-	)
-
-	cmd := t.operation("ready", "List ready work", 0, 0,
-		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
-			return c.Ready(ctx, filter, after, limit)
-		})
-	todoFilterFlags(cmd.Flags(), &filter)
-	cmd.Flags().IntVar(&after, "after", 0, "Offset for the next page")
-	cmd.Flags().IntVar(&limit, "limit", 0, "Page size (server default when omitted, at most 50)")
-	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
-		if after < 0 || limit < 0 || limit > 50 {
-			return exit.New(exit.Usage, "--after must be nonnegative and --limit must be between 0 and 50")
-		}
-
-		return nil
-	}
-
-	return cmd
 }
 
 func (t todoCommands) claim() *cobra.Command {
