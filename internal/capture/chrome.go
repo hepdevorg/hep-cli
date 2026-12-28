@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"net/url"
 	"os"
@@ -246,7 +247,8 @@ func (c *Chrome) Shoot(ctx context.Context, target *url.URL, viewport Viewport, 
 		return Shot{}, err
 	}
 
-	go s.intercept(tab)
+	// Before prepare has Chrome pause requests: one paused unheard waits forever.
+	go s.intercept(tab, chromedp.Events(tab, fetch.RequestPaused))
 
 	if err := chromedp.Do(tab, prepare(viewport, theme)); err != nil {
 		return Shot{}, err
@@ -305,8 +307,8 @@ func (s *shot) refuse(reason string) { s.refused.CompareAndSwap(nil, &reason) }
 
 // intercept lets loopback requests through, and refuses every other request
 // and every redirect.
-func (s *shot) intercept(tab context.Context) {
-	for ev, err := range chromedp.Events(tab, fetch.RequestPaused) {
+func (s *shot) intercept(tab context.Context, paused iter.Seq2[fetch.EventRequestPaused, error]) {
+	for ev, err := range paused {
 		if err != nil {
 			return
 		}

@@ -267,6 +267,9 @@ func TestHistoryBackgroundAnswers(t *testing.T) {
 		t.Fatalf("the first search = %+v, pid %d", found, m.pid())
 	}
 
+	// Until the model is in, an answer says how far its download is.
+	eventually(t, "everything is in", func() bool { return m.status().Complete })
+
 	pid := m.pid()
 	number := strconv.FormatInt(found.Hits[0].Number, 10)
 
