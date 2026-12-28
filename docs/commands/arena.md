@@ -28,12 +28,12 @@ hep alpha arena join --env qa -- --continue               # join with your last 
 
 To join from an omp session that is already open, either:
 
-- type `/hep-qa-join [room] [--name NAME]` (`/hep-join` in production), or
+- type `/hep-qa-arena join [room] [--name NAME]` (`/hep-arena join` in production), or
 - open the hepos panel with `/hep-qa` (`/hep`) and press `j` to choose a room and edit the suggested agent name.
 
-`/hep-qa-leave` (`/hep-leave`), `j` again or closing the session leaves the room. Joining again from the same
-session keeps the same agent. When you resume a session that was in a room, omp asks before rejoining with
-the same name. If you switched workspaces, choose a room again.
+`/hep-qa-arena leave` (`/hep-arena leave`), `j` again or closing the session leaves the room. Joining again from the same
+session keeps the same agent. When you open a session again that was in a room, it reconnects by itself with
+the same name, unless you had left. If you switched workspaces, choose a room again.
 
 Only omp can join today, with the hepos plugin that `hep install` sets up. `--harness` names it.
 
