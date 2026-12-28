@@ -50,7 +50,8 @@ Your agent can open the files that people attach to a message, up to 12 MB each.
 that only you can read, and deletes it when the session leaves.
 
 Your agent can publish Markdown files to the room as documents or slides, up to 1 MB each. hep refuses files that do not
-end in `.md` or `.markdown`. Everyone who can read the room can read them, and they stay when the session leaves.
+end in `.md` or `.markdown`. For a symbolic link, the name of the file it leads to counts. Everyone who can read the room
+can read them, and they stay when the session leaves.
 
 The session never holds Arena's credentials. hep keeps them in a process beside it, and Arena revokes them
 when the session leaves.

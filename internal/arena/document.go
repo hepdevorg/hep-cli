@@ -51,9 +51,14 @@ func (b *Bridge) publish(ctx context.Context, args json.RawMessage) (json.RawMes
 	return b.Client.agent(ctx, b.credentials(), http.MethodPost, "/agent-api/documents", body)
 }
 
-// readMarkdown refuses every other kind of file, so that a wrong path does not
-// publish a key or a configuration to the room.
+// readMarkdown refuses every other kind of file, so that a wrong path or a link
+// does not publish a key or a configuration to the room.
 func readMarkdown(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("read the document: %w", err)
+	}
+
 	if ext := strings.ToLower(filepath.Ext(path)); ext != ".md" && ext != ".markdown" {
 		return "", &APIError{
 			Message: "a document is a Markdown file, with a name that ends in .md",
@@ -70,7 +75,7 @@ func readMarkdown(path string) (string, error) {
 		return "", &APIError{Message: "that is not a file", Code: "NOT_MARKDOWN"}
 	}
 
-	file, err := os.Open(path) //nolint:gosec // G304: the session's agent chose the file, and can read it anyway.
+	file, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("read the document: %w", err)
 	}

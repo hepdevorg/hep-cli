@@ -69,7 +69,14 @@ func TestOnlyMarkdownFilesArePublished(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A repository from someone else can contain such a link.
+	disguised := filepath.Join(filepath.Dir(folder), "notes.md")
+	if err := os.Symlink(write(t, ".env", "KEY=secret"), disguised); err != nil {
+		t.Fatal(err)
+	}
+
 	for path, code := range map[string]any{
+		disguised:                          "NOT_MARKDOWN",
 		write(t, ".env", "KEY=secret"):     "NOT_MARKDOWN",
 		write(t, "notes.md.key", "secret"): "NOT_MARKDOWN",
 		folder:                             "NOT_MARKDOWN",
