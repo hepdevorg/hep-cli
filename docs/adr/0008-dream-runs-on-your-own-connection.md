@@ -1,6 +1,7 @@
 # ADR 0008: dream runs on your own connection
 
-Status: proposed (2026-12-21). Sources: the run grants spec
+Status: superseded 2026-12-27 by [ADR 0011](0011-dreaming-in-the-console-only.md): dreaming is in the Brain
+console only, and the commands below no longer exist. Proposed 2026-12-21. Sources: the run grants spec
 ([planning#425](https://github.com/hepdevorg/planning/issues/425), `products/org/run-grants/spec.md`
 sections "Owner decisions", "CLI" and "Security model"), accounts ADR 0024 (run grants), brains
 ADR 0004 (manual dream runs paid under a run grant) and hepg ADR 0031 (product calls under a run

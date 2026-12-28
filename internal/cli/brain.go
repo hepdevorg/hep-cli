@@ -84,16 +84,6 @@ func brainCommand(env *Env) *cobra.Command {
 		c.memory("resolve-objection", "Resolve a Brain objection with evidence"),
 		c.activity(),
 		c.revertPreview(),
-		c.dream("dream-policy", "Read or update the dream policy for a company or project"),
-		c.dream("dream-history", "Read a page of dream runs and their results"),
-		c.dreamQueueCommand(),
-		c.dreamEstimateCommand(),
-		c.dreamRun(),
-		c.dreamSeriesCommand(),
-		c.dreamDefaultsCommand(),
-		c.dreamStop(),
-		c.dream("dream-review", "Review one suggestion from a dream run"),
-		c.dream("dream-review-reason", "Add, change or clear the reason for your verdict on a dream suggestion"),
 		c.promote(),
 		c.propose(),
 		c.giveEvidence(),
@@ -181,6 +171,21 @@ func (c *brainCommands) run(cmd *cobra.Command) (*brainRun, error) {
 	c.current = run
 
 	return run, nil
+}
+
+// interactive reports a person at a terminal: prompts go to stderr and
+// answers come from stdin.
+func (c *brainCommands) interactive() bool {
+	return c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) && c.env.Terminal(c.env.Stderr)
+}
+
+// subject is the signed-in person's user ID, or "" with a key.
+func (r *brainRun) subject() string {
+	if r.session == nil {
+		return ""
+	}
+
+	return r.session.Subject
 }
 
 // unmoved refuses to go on when the sign-in run used so far is not the current
@@ -356,10 +361,6 @@ func brainError(err error, envName string) error {
 				exit.Conflict,
 				"use `hep brain capture --stdin --compare` for shared decisions and learnings",
 			)
-		}
-
-		if problem.Code == "dream_conflict" {
-			return exit.New(exit.Conflict, "Brain dream state changed; inspect the current policy and run history")
 		}
 
 		if problem.Code == "invalid_proposal_state" {

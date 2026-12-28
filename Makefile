@@ -139,12 +139,9 @@ ts-test: need-node need-vtc
 build:
 	@mkdir -p .local
 	go build -trimpath -o .local/hep ./cmd/hep
-# build-release builds every platform into a staging directory, adds the omp
-# Chat extension's modules (the entry and everything it imports, from the
-# import graph; regular files only, copied by the Go tool so no symlink is
-# followed), checks that bundle, and publishes the complete set to
-# DIST/VERSION only once every step succeeded. BUILD_ARGS=-a forces a full
-# rebuild.
+# build-release builds every platform into a staging directory and publishes
+# the complete set to DIST/VERSION only once every step succeeded.
+# BUILD_ARGS=-a forces a full rebuild.
 build-release: need-version
 	@set -e; stage="$$(mktemp -d)"; trap 'rm -rf "$$stage"' EXIT; \
 	  for platform in $(RELEASE_PLATFORMS); do \
@@ -152,9 +149,7 @@ build-release: need-version
 	    $(RELEASE_ENV) GOOS=$$os GOARCH=$$arch go build $(BUILD_ARGS) $(RELEASE_FLAGS) -o "$$stage/hep_$(VERSION)_$${os}_$${arch}" ./cmd/hep; \
 	  done; \
 	  $(RELEASE_ENV) go version > "$$stage/GOVERSION"; \
-	  modules="$$(go run ./harness/cmd/omp-chat-release stage harness "$$stage")"; \
-	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* $$modules > SHA256SUMS; else shasum -a 256 hep_* $$modules > SHA256SUMS; fi ); \
-	  go run ./harness/cmd/omp-chat-release check harness "$$stage"; \
+	  ( cd "$$stage" && if command -v sha256sum >/dev/null 2>&1; then sha256sum hep_* > SHA256SUMS; else shasum -a 256 hep_* > SHA256SUMS; fi ); \
 	  out="$(DIST)/$(VERSION)"; rm -rf "$$out"; mkdir -p "$$out"; cp "$$stage"/* "$$out"/; \
 	  cat "$$out/SHA256SUMS" "$$out/GOVERSION"
 release: need-version need-clean
@@ -167,8 +162,7 @@ reproducible: need-version
 	  cat "$$repro/a/$(VERSION)/SHA256SUMS" "$$repro/a/$(VERSION)/GOVERSION"; \
 	  printf '%s\n' 'Reproducible: two builds have identical checksums.'
 stage-public-assets:
-	@set -e; out=.local/goreleaser-assets; mkdir -p "$$out"; rm -f "$$out"/omp-chat*.ts; \
-	  $(RELEASE_ENV) go run ./harness/cmd/omp-chat-release stage harness "$$out"; \
+	@set -e; out=.local/goreleaser-assets; mkdir -p "$$out"; \
 	  $(RELEASE_ENV) go version > "$$out/GOVERSION"
 release-snapshot: need-goreleaser
 	$(RELEASE_ENV) "$(GORELEASER)" check

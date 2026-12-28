@@ -11,7 +11,6 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { after, afterEach, type TestContext } from "node:test";
 
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { GatewayOptions, Profile, Status } from "./gateway.ts";
 
 export const issuer = "https://id.test.hep.dev";
@@ -422,29 +421,4 @@ export async function install(entry: string, profile: Profile): Promise<string> 
   await writeFile(join(dir, "profile.json"), JSON.stringify(profile));
 
   return dir;
-}
-
-type ToolHost = Pick<ExtensionAPI, "registerTool" | "getActiveTools" | "setActiveTools" | "typebox"> & {
-  pi: { VERSION: string };
-};
-type ToolDefinition = Parameters<ExtensionAPI["registerTool"]>[0];
-
-/** A stand-in for omp and its tool registry: records registrations and the active set. */
-export function fakeToolHost(version = "19.8.9") {
-  const tools = new Map<string, ToolDefinition>();
-  let active = ["read"];
-  const schema = (...args: unknown[]) => ({ schema: args });
-  const host = {
-    registerTool: (tool: ToolDefinition) => {
-      tools.set(tool.name, tool);
-    },
-    getActiveTools: () => active,
-    setActiveTools: (names: string[]) => {
-      active = names;
-      return Promise.resolve();
-    },
-    typebox: { Type: new Proxy({}, { get: () => schema }) },
-    pi: { VERSION: version },
-  } as unknown as ToolHost;
-  return { host, tools, active: () => active };
 }

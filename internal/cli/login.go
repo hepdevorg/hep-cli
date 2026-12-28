@@ -321,7 +321,7 @@ func logoutCommand(env *Env) *cobra.Command {
 		Short: "Revoke hep's human sign-in for one hepos environment",
 		Long: "Ends hep's sign-in at hepos and deletes it with its cached access tokens. Commands " +
 			"that rely on the sign-in need `hep login` again. When hepos does not confirm, hep keeps " +
-			"the sign-in so a later logout can end it. Scoped workspace keys and Chat devices are unaffected.",
+			"the sign-in so a later logout can end it. Scoped workspace keys are unaffected.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			run, err := newSignInRun(env, cmd, envName)
 			if err != nil {

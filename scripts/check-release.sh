@@ -24,9 +24,8 @@ checksum() {
     awk -v name="$1" '$2 == name { seen++; print $1 } END { if (seen != 1) exit 1 }' "$sums"
 }
 
-staged_sums=$(mktemp "$extras/SHA256SUMS.XXXXXX")
-trap 'rm -f "$staged_sums" "${formula:-}"' EXIT
 formula=$(mktemp "$dist/hep.rb.XXXXXX")
+trap 'rm -f "$formula"' EXIT
 {
     cat <<EOF
 class Hep < Formula
@@ -68,14 +67,11 @@ EOF
 } > "$formula"
 checksum install.sh >/dev/null
 checksum GOVERSION >/dev/null
-cp "$sums" "$staged_sums"
-mv -f "$staged_sums" "$extras/SHA256SUMS"
-go run ./harness/cmd/omp-chat-release check harness "$extras"
 
 checksums=$(
     while read -r hash file; do
         case $file in
-            GOVERSION|omp-chat*.ts) path=$extras/$file ;;
+            GOVERSION) path=$extras/$file ;;
             install.sh) path=scripts/$file ;;
             *.tar.gz) path=$dist/$file ;;
             *) path=$(binary_path "$file") || exit 1 ;;

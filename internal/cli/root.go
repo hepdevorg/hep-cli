@@ -24,7 +24,6 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
-	"github.com/hepdevorg/hep-cli/internal/gateway"
 	"github.com/hepdevorg/hep-cli/internal/registry"
 	"github.com/hepdevorg/hep-cli/internal/style"
 )
@@ -63,8 +62,6 @@ type Env struct {
 	Todo *TodoHooks
 	// Publish overrides hepos Publish dependencies in tests; nil in hep.
 	Publish *PublishHooks
-	// Chat overrides hepos Chat dependencies in tests; nil in hep.
-	Chat *ChatHooks
 	// Brain overrides a hepos Brain setup's limits in tests; nil in hep.
 	Brain *BrainHooks
 	// Overview overrides `hep overview`'s limits in tests; nil in hep.
@@ -94,7 +91,7 @@ func (env *Env) accountHome() string {
 }
 
 // accountStateDir is hep's state of the OS account under home (accountHome):
-// the sign-in and the Chat device seat, shared by every config directory.
+// the sign-in, shared by every config directory.
 func accountStateDir(home string) string { return filepath.Join(home, ".local", "state", "hep") }
 
 // osAccountHome is the OS account's home from the account database. It is
@@ -230,9 +227,8 @@ func newTree(env *Env, interrupt context.CancelFunc) *cobra.Command {
 	root.AddCommand(versionCommand(env), loginCommand(env), logoutCommand(env), keyCommand(env), installCommand(env),
 		uninstallCommand(env), statusCommand(env), gatewayCommand(env), mcpCommand(env), approvalsCommand(env),
 		registryCommand(env), skillsCommand(env), subagentCommand(env), todoCommand(env), flowsCommand(env),
-		publishCommand(env), chatCommand(env), alphaCommand(env), brainCommand(env), workspacesCommand(env),
-		byokCommand(env), claudeCommand(env), doctorCommand(env), overviewCommand(env), usageCommand(env),
-		historyCommand(env))
+		publishCommand(env), alphaCommand(env), brainCommand(env), workspacesCommand(env), byokCommand(env),
+		claudeCommand(env), doctorCommand(env), overviewCommand(env), usageCommand(env), historyCommand(env))
 	requireArgs(root)
 	oneEnvironment(root)
 
@@ -359,14 +355,8 @@ func Execute(ctx context.Context, env *Env, args []string) int {
 	}
 
 	if ctx.Err() != nil {
-		if rejected, ok := errors.AsType[*gateway.RejectedSignIn](err); ok {
-			err = exit.New(exit.Interrupted, "interrupted: "+rejected.Error())
-		} else if err == nil || errors.Is(err, context.Canceled) {
-			if retry, ok := errors.AsType[*chatPostRetry](err); ok {
-				err = exit.New(exit.Interrupted, "interrupted"+retry.retrySuffix())
-			} else {
-				err = exit.New(exit.Interrupted, "interrupted")
-			}
+		if err == nil || errors.Is(err, context.Canceled) {
+			err = exit.New(exit.Interrupted, "interrupted")
 		} else {
 			err = exit.With(exit.Interrupted, fmt.Errorf("interrupted: %w", err))
 		}

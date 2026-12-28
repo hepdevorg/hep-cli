@@ -128,7 +128,7 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 		switch r.URL.Path {
 		case "/token":
 			if r.Form.Get("grant_type") == "refresh_token" {
-				if r.Form.Get("resource") != todoAudience || r.Form.Get("workspace_id") != chatWorkspace {
+				if r.Form.Get("resource") != todoAudience || r.Form.Get("workspace_id") != fixtureWorkspace {
 					t.Error("the Todo refresh missed the workspace or audience")
 				}
 
