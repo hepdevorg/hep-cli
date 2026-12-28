@@ -75,10 +75,6 @@
 | `hep approvals withdraw ID` | Withdraw a proposal |
 | `hep approvals ignore ID [--undo]` | Keep a proposal out of your own review queue |
 | `hep approvals projects [list]` | The workspace's projects with their slugs, aliases and repositories (`--json`: `{projects: [...]}`) |
-| `hep approvals projects create --name NAME [--slug SLUG] [--repo REPO…]` | Create a project; the slug defaults to one derived from the name |
-| `hep approvals projects update SLUG [--name NAME] [--slug SLUG] [--repo REPO…] [--no-repos]` | Rename a project, change its slug (the old one becomes an alias) or replace its repositories |
-| `hep approvals projects merge SLUG --into SLUG` | Move a project's proposals, repositories and slugs into another project |
-| `hep approvals projects delete SLUG [--yes]` | Delete a project after confirmation; its slugs stay reserved |
 | `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](commands/setup.md#direct-sessions) |
 | `hep mcp list [SEARCH] [--limit N] [--cursor CURSOR] [--env qa\|prod] [--json]` | [List or search the MCP servers](commands/mcp.md#find-mcp-servers) of your workspace and the catalog, with what each needs and its page |
 | `hep history search\|show\|quote\|status\|forget\|shutdown\|off\|on` | [Search your own agent conversations](commands/history.md) on this computer and check a quote from them; not a list of past hep commands |
