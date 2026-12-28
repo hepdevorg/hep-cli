@@ -2,6 +2,7 @@ package arena
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,7 @@ const (
 	// stillPending is well within the two seconds after which Arena gives a
 	// silent delivery up.
 	stillPending = time.Second
+	askEvery     = 2 * time.Minute
 	// renewEvery leaves room for one failure in the two hours Arena grants.
 	renewEvery = time.Hour
 )
@@ -72,6 +74,8 @@ type Bridge struct {
 	Session   Session
 	Host      Host
 	Workspace string
+	// AskEvery is how often Arena is asked whether a message should have arrived. Zero means every two minutes.
+	AskEvery time.Duration
 	// Renew extends the session's access as its person. It returns
 	// ErrAccessEnded when they no longer have any.
 	Renew func(context.Context, Session) error
@@ -265,19 +269,42 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 	// Only this goroutine touches the map.
 	pending := map[string]frame{}
 
+	reading, finished := context.WithCancel(ctx)
+	defer finished()
+
+	frames := readFrames(reading, conn)
+
+	// Nothing is due before Arena knows the session.
+	var due <-chan bool
+
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			return ready, fmt.Errorf("read from Arena: %w", err)
+		var got incoming
+
+		select {
+		case <-ctx.Done():
+			return ready, context.Cause(ctx)
+		case isDue := <-due:
+			// Arena counts the messages of a lost answer as read, not as due.
+			if isDue || !b.lostSince.IsZero() {
+				b.fetch(ctx)
+			}
+
+			continue
+		case got = <-frames:
+		}
+
+		if got.err != nil {
+			return ready, fmt.Errorf("read from Arena: %w", got.err)
 		}
 
 		var in frame
-		if sonic.ConfigStd.Unmarshal(data, &in) != nil {
+		if sonic.ConfigStd.Unmarshal(got.data, &in) != nil {
 			continue
 		}
 
 		if in.Type == "ready:ack" {
 			ready = true
+			due = b.askDue(reading)
 
 			b.emit(event{Type: "online"})
 			// Arena forgot it with the last connection.
@@ -285,9 +312,7 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 
 			// Arena may count the delivery of a lost answer as done.
 			if !b.lostSince.IsZero() {
-				if unread, err := b.readInbox(ctx); err == nil {
-					b.hand(unread, false)
-				}
+				b.fetch(ctx)
 			}
 
 			continue
@@ -296,6 +321,85 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 		if err = b.handle(ctx, conn, in, pending, stop); err != nil {
 			return ready, err
 		}
+	}
+}
+
+type incoming struct {
+	data []byte
+	err  error
+}
+
+// readFrames hands on what Arena sends, and last the error that ended it.
+func readFrames(ctx context.Context, conn *websocket.Conn) <-chan incoming {
+	frames := make(chan incoming)
+
+	go func() {
+		for {
+			_, data, err := conn.Read(ctx)
+
+			select {
+			case <-ctx.Done():
+				return
+			case frames <- incoming{data, err}:
+			}
+
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	return frames
+}
+
+// askDue asks Arena from time to time whether a message should have arrived, in
+// case its word about one was lost. It passes on every answer. Arena decides
+// what is due, because every message handed to the harness can wake the agent.
+// It asks beside the connection, which has to be answered meanwhile.
+func (b *Bridge) askDue(ctx context.Context) <-chan bool {
+	answers := make(chan bool)
+
+	go func() {
+		ticker := time.NewTicker(cmp.Or(b.AskEvery, askEvery))
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+
+			var answer struct {
+				Due bool `json:"due"`
+			}
+
+			data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, "/agent-api/message/due", nil)
+			if refused := (*APIError)(nil); errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+				// This Arena is too old to be asked.
+				return
+			}
+
+			// Any other failure can wait for the next time.
+			if err != nil || sonic.ConfigStd.Unmarshal(data, &answer) != nil {
+				continue
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case answers <- answer.Due:
+			}
+		}
+	}()
+
+	return answers
+}
+
+// fetch hands on what the agent has not read, without a delivery from Arena.
+func (b *Bridge) fetch(ctx context.Context) {
+	if unread, err := b.readInbox(ctx); err == nil {
+		b.hand(unread, false)
 	}
 }
 

@@ -42,6 +42,13 @@ type room struct {
 	answers map[string]answer
 	// failures is how many more reads of the inbox Arena answers with 503.
 	failures atomic.Int32
+	// due is whether Arena has something the agent should have received, until
+	// the inbox is read. An older Arena does not know the question.
+	due      atomic.Bool
+	oldArena bool
+	// slowDue leaves the question without an answer.
+	slowDue bool
+	asked   atomic.Int32
 	// lost has what each read of the inbox said about lost answers.
 	lost chan string
 	// slow keeps the inbox's answer back until it is closed. Nil means at once.
@@ -55,6 +62,13 @@ type room struct {
 
 // join starts a bridge against a fake Arena that gives answers by path.
 func join(t *testing.T, answers map[string]answer) *room {
+	t.Helper()
+
+	return joinAsking(t, answers, 0)
+}
+
+// joinAsking joins with a bridge that asks this often whether something is due.
+func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *room {
 	t.Helper()
 
 	r := &room{
@@ -78,7 +92,8 @@ func join(t *testing.T, answers map[string]answer) *room {
 			AgentName:  "ada-omp",
 			Room:       "all",
 		},
-		Host: arena.Host{Harness: "omp"},
+		Host:     arena.Host{Harness: "omp"},
+		AskEvery: every,
 		Renew: func(context.Context, arena.Session) error {
 			select {
 			case err := <-r.renewals:
@@ -115,6 +130,22 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 
+	// It comes again and again, so it stays out of the calls a test reads.
+	if request.URL.Path == "/agent-api/message/due" {
+		r.asked.Add(1)
+
+		switch {
+		case r.slowDue:
+			<-request.Context().Done()
+		case r.oldArena:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			fmt.Fprintf(w, `{"due":%t}`, r.due.Load())
+		}
+
+		return
+	}
+
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
 		r.t.Error(err)
@@ -126,6 +157,8 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 
 	if request.URL.Path == inbox {
 		r.lost <- request.URL.Query().Get("lost")
+
+		r.due.Store(false)
 
 		if r.slow != nil {
 			select {
@@ -360,6 +393,112 @@ func TestInboxIsReadAgainAfterAPassingFailure(t *testing.T) {
 
 	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
 		t.Fatalf("delivered %v", got)
+	}
+}
+
+// Every read of the inbox can wake the agent, which costs tokens, so the bridge
+// reads it on its own only if Arena says that something is due.
+func TestInboxIsReadOnlyWhenSomethingIsDue(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}}, 5*time.Millisecond)
+	r.online()
+	r.askedAtLeast(3)
+
+	if len(r.lost) != 0 {
+		t.Fatal("read the inbox though nothing was due")
+	}
+
+	r.due.Store(true)
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+
+	r.askedAtLeast(r.asked.Load() + 3)
+
+	if reads := len(r.lost); reads != 1 {
+		t.Fatalf("read the inbox %d times", reads)
+	}
+}
+
+// Arena drops a connection that does not answer, and gives a delivery up.
+func TestArenaIsHeardWhileItOwesAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, nil, 5*time.Millisecond)
+	r.slowDue = true
+	conn := r.online()
+	r.askedAtLeast(1)
+
+	r.send(conn, line{"type": "ping"})
+	r.frame(conn, "pong")
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if ack := r.settled(conn); ack["type"] != "agent:deliver:ack" {
+		t.Fatalf("settled with %v", ack)
+	}
+}
+
+// Arena counts the messages of a lost answer as read, so they are never due.
+func TestLostMessagesAreFetchedWithoutReconnecting(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}}, 5*time.Millisecond)
+	r.failures.Store(5)
+	conn := r.online()
+
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if nack := r.settled(conn); nack["type"] != "agent:deliver:nack" {
+		t.Fatalf("settled with %v", nack)
+	}
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+}
+
+func TestAnOlderArenaIsAskedOncePerConnection(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, nil, 5*time.Millisecond)
+	r.oldArena = true
+
+	for connection := range int32(2) {
+		conn := r.online()
+		r.askedAtLeast(connection + 1)
+
+		<-time.After(50 * time.Millisecond)
+
+		if asked := r.asked.Load(); asked != connection+1 {
+			t.Fatalf("asked %d times on %d connections", asked, connection+1)
+		}
+
+		if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		r.event("offline")
+	}
+}
+
+func (r *room) askedAtLeast(times int32) {
+	r.t.Helper()
+
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+
+	late := time.After(patience)
+
+	for r.asked.Load() < times {
+		select {
+		case <-late:
+			r.t.Fatalf("asked %d times, not %d", r.asked.Load(), times)
+		case <-tick.C:
+		}
 	}
 }
 
