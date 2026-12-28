@@ -42,6 +42,11 @@ type room struct {
 	answers map[string]answer
 	// failures is how many more reads of the inbox Arena answers with 503.
 	failures atomic.Int32
+	// due is whether Arena has something the agent should have received, until
+	// the inbox is read. An older Arena does not know the question.
+	due      atomic.Bool
+	oldArena bool
+	asked    atomic.Int32
 	// lost has what each read of the inbox said about lost answers.
 	lost chan string
 	// slow keeps the inbox's answer back until it is closed. Nil means at once.
@@ -55,6 +60,13 @@ type room struct {
 
 // join starts a bridge against a fake Arena that gives answers by path.
 func join(t *testing.T, answers map[string]answer) *room {
+	t.Helper()
+
+	return joinAsking(t, answers, 0)
+}
+
+// joinAsking joins with a bridge that asks this often whether something is due.
+func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *room {
 	t.Helper()
 
 	r := &room{
@@ -78,7 +90,8 @@ func join(t *testing.T, answers map[string]answer) *room {
 			AgentName:  "ada-omp",
 			Room:       "all",
 		},
-		Host: arena.Host{Harness: "omp"},
+		Host:     arena.Host{Harness: "omp"},
+		AskEvery: every,
 		Renew: func(context.Context, arena.Session) error {
 			select {
 			case err := <-r.renewals:
@@ -124,8 +137,22 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 
 	r.calls <- call{request.Method, request.URL.Path, request.Header.Get("Authorization")}
 
+	if request.URL.Path == "/agent-api/message/due" {
+		r.asked.Add(1)
+
+		if r.oldArena {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			fmt.Fprintf(w, `{"due":%t}`, r.due.Load())
+		}
+
+		return
+	}
+
 	if request.URL.Path == inbox {
 		r.lost <- request.URL.Query().Get("lost")
+
+		r.due.Store(false)
 
 		if r.slow != nil {
 			select {
@@ -360,6 +387,73 @@ func TestInboxIsReadAgainAfterAPassingFailure(t *testing.T) {
 
 	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
 		t.Fatalf("delivered %v", got)
+	}
+}
+
+// Every read of the inbox can wake the agent, which costs tokens, so the bridge
+// reads it on its own only if Arena says that something is due.
+func TestInboxIsReadOnlyWhenSomethingIsDue(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}}, 5*time.Millisecond)
+	r.online()
+	r.askedAtLeast(3)
+
+	if len(r.lost) != 0 {
+		t.Fatal("read the inbox though nothing was due")
+	}
+
+	r.due.Store(true)
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+
+	r.askedAtLeast(r.asked.Load() + 3)
+
+	if reads := len(r.lost); reads != 1 {
+		t.Fatalf("read the inbox %d times", reads)
+	}
+}
+
+func TestAnOlderArenaIsAskedOncePerConnection(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, nil, 5*time.Millisecond)
+	r.oldArena = true
+
+	for connection := range int32(2) {
+		conn := r.online()
+		r.askedAtLeast(connection + 1)
+
+		<-time.After(50 * time.Millisecond)
+
+		if asked := r.asked.Load(); asked != connection+1 {
+			t.Fatalf("asked %d times on %d connections", asked, connection+1)
+		}
+
+		if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		r.event("offline")
+	}
+}
+
+func (r *room) askedAtLeast(times int32) {
+	r.t.Helper()
+
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+
+	late := time.After(patience)
+
+	for r.asked.Load() < times {
+		select {
+		case <-late:
+			r.t.Fatalf("asked %d times, not %d", r.asked.Load(), times)
+		case <-tick.C:
+		}
 	}
 }
 
