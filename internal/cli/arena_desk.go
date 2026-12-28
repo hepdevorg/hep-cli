@@ -104,7 +104,7 @@ func arenaOpenCommand(env *Env) *cobra.Command {
 	}
 	o.flags(command)
 	command.Flags().StringVar(&o.session, "session", "", "The agent session's ID (default: the one this command runs in)")
-	command.Flags().IntVar(&o.while, "while", 0, "Leave when the process with this ID ends")
+	command.Flags().IntVar(&o.while, "while", 0, "Leave when the process with this ID ends (default: the session that runs this command)")
 	command.Flags().BoolVar(&o.again, "again", false, "Return to the room this session was in; do nothing when it was in none")
 
 	return command
@@ -131,8 +131,16 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 		return err
 	}
 
+	// OpenCode's commands run under a helper that outlives it, so its plugin
+	// names the process.
+	if id, err := strconv.Atoi(env.Source.Get("HEP_PLUGIN_PID")); o.while <= 0 && o.harness == "opencode" && err == nil {
+		o.while = id
+	}
+
 	if o.while <= 0 {
-		return exit.New(exit.Usage, "--while is the process ID of the session")
+		if o.while, err = sessionProcess(cmd.Context(), parentOf); err != nil {
+			return err
+		}
 	}
 
 	variables := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
