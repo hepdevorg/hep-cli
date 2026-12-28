@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,7 +60,7 @@ func publishCommand(env *Env) *cobra.Command {
 			"an automation key with publish.write changes it with `hep publish access SLUG`. Run `hep login` " +
 			"(device sign-in), store a scoped workspace key (hep_, from Accounts → Workspace → API keys) with " +
 			"`hep key store publish`, or set " + publishKeyVariable + " to one; the " +
-			"variable wins over a stored key, which wins over the sign-in. Every command but get takes --json.\n\n" +
+			"variable wins over a stored key, which wins over the sign-in. Every command takes --json.\n\n" +
 			"First push:  hep publish push q3-report ./site --access workspace\n\n" + publishExitCodes,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 0 {
@@ -74,8 +75,7 @@ func publishCommand(env *Env) *cobra.Command {
 
 	p := publishCommands{env: env, envName: &envName}
 	group.AddCommand(
-		p.push(), p.access(), p.ls(), p.history(), p.get(), p.fetch(), p.restore(), p.unpublish(), p.search(),
-		p.open(),
+		p.push(), p.access(), p.ls(), p.history(), p.fetch(), p.restore(), p.unpublish(),
 	)
 
 	return group
@@ -88,7 +88,6 @@ type publishCommands struct {
 
 // publishRun is one `hep publish` command's API client.
 type publishRun struct {
-	env *Env
 	cmd *cobra.Command
 	api *client.Client
 	// keys is where a person makes a new key when the command sends one;
@@ -148,7 +147,7 @@ func newPublishRun(env *Env, cmd *cobra.Command, envName string) (*publishRun, e
 	}
 
 	r := &publishRun{
-		env: env, cmd: cmd, envName: profile.Name,
+		cmd: cmd, envName: profile.Name,
 		api: client.New(profile.PublishAPI, credential, client.WithHTTPClient(httpClient)),
 	}
 	if key {
@@ -471,10 +470,21 @@ func personText(person client.Person) string {
 }
 
 func (p publishCommands) ls() *cobra.Command {
-	var options client.ListOptions
+	var (
+		options client.ListOptions
+		tags    []string
+	)
 
-	cmd := p.command("ls", "List the workspace's Documents", 0, 0,
-		func(ctx context.Context, r *publishRun, _ []string) error {
+	cmd := p.command("ls [WORDS]", "List the workspace's Documents, or search the published ones", 0, 1,
+		func(ctx context.Context, r *publishRun, args []string) error {
+			if len(args) == 1 {
+				return r.search(ctx, args[0], tags)
+			}
+
+			if len(tags) == 1 {
+				options.Tag = tags[0]
+			}
+
 			entries, err := collect(r.api.Documents(ctx, options))
 			if err != nil {
 				return err
@@ -491,10 +501,42 @@ func (p publishCommands) ls() *cobra.Command {
 				}
 			})
 		})
-	cmd.Flags().StringVar(&options.State, "state", "", "published (default), unpublished, taken_down or all")
-	cmd.Flags().StringVar(&options.Tag, "tag", "", "Only Documents with this tag")
+	cmd.Long = "List the workspace's Documents with their revision, state, Access and address. With WORDS, search the " +
+		"published ones by title, description, tags and text, and print each one's title and address."
+	cmd.Flags().StringVar(&options.State, "state", "",
+		"published (default), unpublished, taken_down or all; not with WORDS")
+	cmd.Flags().StringSliceVar(&tags, "tag", nil,
+		"Only Documents with this tag; with WORDS, with every tag (repeated or comma-separated)")
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		switch {
+		case len(args) == 1 && cmd.Flags().Changed("state"):
+			return exit.New(exit.Usage, "WORDS search published Documents only; use --state without them")
+		case len(args) == 0 && len(tags) > 1:
+			return exit.New(exit.Usage, "more than one --tag needs WORDS ('' matches every published Document)")
+		}
+
+		return nil
+	}
 
 	return cmd
+}
+
+// search prints the published Documents that match words and have every tag.
+func (r *publishRun) search(ctx context.Context, words string, tags []string) error {
+	items, err := collect(r.api.Search(ctx, words, client.FeedOptions{Tags: tags}))
+	if err != nil {
+		return err
+	}
+
+	return r.print(items, func(w io.Writer) {
+		if len(items) == 0 {
+			fmt.Fprintln(w, "No matching Documents.")
+		}
+
+		for _, item := range items {
+			fmt.Fprintf(w, "%s  %s  %s\n", terminalText(item.Slug), terminalText(item.Title), terminalText(item.URL))
+		}
+	})
 }
 
 func (p publishCommands) history() *cobra.Command {
@@ -519,30 +561,6 @@ func (p publishCommands) history() *cobra.Command {
 		})
 }
 
-func (p publishCommands) get() *cobra.Command {
-	return p.command("get SLUG[@N]/PATH", "Write one file of a revision (the current one without @N) to stdout", 1, 1,
-		func(ctx context.Context, r *publishRun, args []string) error {
-			ref, path, ok := strings.Cut(args[0], "/")
-			if !ok || path == "" {
-				return exit.New(exit.Usage, "usage: hep publish get SLUG[@N]/PATH")
-			}
-
-			slug, n, err := r.revision(ctx, ref)
-			if err != nil {
-				return err
-			}
-
-			body, _, err := r.api.File(ctx, slug, n, path)
-			if err != nil {
-				return err
-			}
-
-			_, err = io.Copy(r.cmd.OutOrStdout(), body)
-
-			return errors.Join(err, body.Close())
-		})
-}
-
 type publishFetched struct {
 	Slug     string `json:"slug"`
 	Revision int    `json:"revision"`
@@ -555,25 +573,42 @@ func (p publishCommands) fetch() *cobra.Command {
 		output   string
 	)
 
-	cmd := p.command("fetch SLUG", "Save a revision's original bundle (the current one by default) as a zip file",
+	const use = "fetch SLUG[@N][/PATH]"
+
+	cmd := p.command(use, "Save a revision's original bundle as a zip file, or write one of its files to stdout",
 		1, 1, func(ctx context.Context, r *publishRun, args []string) error {
-			slug, n := args[0], revision
+			ref, file, oneFile := strings.Cut(args[0], "/")
+			slug, n := ref, revision
 
 			if !r.cmd.Flags().Changed("revision") {
 				var err error
-				if slug, n, err = r.current(ctx, slug); err != nil {
+				if slug, n, err = r.revision(ctx, ref); err != nil {
 					return err
 				}
 			}
 
-			body, err := r.api.Bundle(ctx, slug, n)
+			var (
+				body io.ReadCloser
+				err  error
+			)
+
+			path := output
+
+			if oneFile {
+				body, _, err = r.api.File(ctx, slug, n, file)
+			} else {
+				body, err = r.api.Bundle(ctx, slug, n)
+				path = cmp.Or(path, slug+"-r"+strconv.Itoa(n)+".zip")
+			}
+
 			if err != nil {
 				return err
 			}
 
-			path := output
 			if path == "" {
-				path = slug + "-r" + strconv.Itoa(n) + ".zip"
+				_, err = io.Copy(r.cmd.OutOrStdout(), body)
+
+				return errors.Join(err, body.Close())
 			}
 
 			if err = saveNew(path, body); err != nil {
@@ -584,11 +619,24 @@ func (p publishCommands) fetch() *cobra.Command {
 				fmt.Fprintf(w, "Saved revision %d of %s to %s\n", n, terminalText(slug), terminalText(path))
 			})
 		})
-	cmd.Flags().IntVar(&revision, "revision", 0, "Revision to fetch (default: the current one)")
-	cmd.Flags().StringVar(&output, "output", "", "Zip file to create (default: SLUG-rN.zip); never overwritten")
-	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
-		if cmd.Flags().Changed("revision") && revision < 1 {
+	cmd.Long = "Save a revision's original bundle as a zip file. With a PATH, such as q3-report/css/site.css, write " +
+		"that one file to stdout instead, as it is also with --json, or save it with --output. The revision is " +
+		"the current one unless @N or --revision names another."
+	cmd.Flags().IntVar(&revision, "revision", 0, "Revision to fetch, as SLUG@N (default: the current one)")
+	cmd.Flags().StringVar(&output, "output", "",
+		"File to create (default: SLUG-rN.zip, and stdout for one file); never overwritten")
+	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		ref, file, oneFile := strings.Cut(args[0], "/")
+
+		switch {
+		case oneFile && file == "":
+			return exit.New(exit.Usage, "usage: hep publish "+use)
+		case !cmd.Flags().Changed("revision"):
+			return nil
+		case revision < 1:
 			return exit.New(exit.Usage, "--revision must be 1 or more")
+		case strings.Contains(ref, "@"):
+			return exit.New(exit.Usage, "name the revision once: SLUG@N or --revision N")
 		}
 
 		return nil
@@ -658,56 +706,6 @@ func (p publishCommands) unpublish() *cobra.Command {
 				fmt.Fprintf(w, "Unpublished %s; its addresses answer 404 until you publish or restore it.\n",
 					terminalText(entry.Document.Slug))
 			})
-		})
-}
-
-func (p publishCommands) search() *cobra.Command {
-	var options client.FeedOptions
-
-	cmd := p.command("search QUERY", "Search the workspace's published Documents", 1, 1,
-		func(ctx context.Context, r *publishRun, args []string) error {
-			items, err := collect(r.api.Search(ctx, args[0], options))
-			if err != nil {
-				return err
-			}
-
-			return r.print(items, func(w io.Writer) {
-				if len(items) == 0 {
-					fmt.Fprintln(w, "No matching Documents.")
-				}
-
-				for _, item := range items {
-					fmt.Fprintf(w, "%s  %s  %s\n", terminalText(item.Slug), terminalText(item.Title),
-						terminalText(item.URL))
-				}
-			})
-		})
-	cmd.Flags().StringSliceVar(&options.Tags, "tag", nil, "Only Documents with every tag (repeated or comma-separated)")
-
-	return cmd
-}
-
-func (p publishCommands) open() *cobra.Command {
-	return p.command("open SLUG", "Open a Document's address in the browser", 1, 1,
-		func(ctx context.Context, r *publishRun, args []string) error {
-			entry, err := r.api.Document(ctx, args[0])
-			if err != nil {
-				return err
-			}
-
-			url := entry.Document.URL
-			// Only a web address is handed to the opener, never a file or an app scheme.
-			if !strings.HasPrefix(url, "https://") || r.env.OpenURL == nil {
-				return exit.New(exit.Failure, "Publish answered no https address to open")
-			}
-
-			if err = r.env.OpenURL(ctx, url); err != nil {
-				return exit.New(exit.Failure, "could not open the browser; the address is "+terminalText(url))
-			}
-
-			return r.print(struct {
-				URL string `json:"url"`
-			}{url}, func(w io.Writer) { fmt.Fprintf(w, "Opened %s\n", terminalText(url)) })
 		})
 }
 
