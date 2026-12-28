@@ -61,6 +61,10 @@ func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+string(body))
 
+		if r.Method == http.MethodPatch && r.URL.Path == "/api/hep/sessions/agent" {
+			return approvalsAuthReply(http.StatusConflict, `{"error":"bo is taken","code":"NAME_TAKEN"}`), nil
+		}
+
 		return approvalsAuthReply(f.status, f.answer), nil
 	}
 
@@ -144,6 +148,26 @@ func TestArenaConnectVerifiesWorkspaceBeforeJoining(t *testing.T) {
 			strings.Contains(got, "fixture-") {
 			t.Fatalf("unexpected join event: %s", got)
 		}
+	}
+}
+
+// RoundTrip fails the test when the rename doesn't carry the person's token.
+func TestArenaConnectRenamesTheAgentAsThePerson(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	f.answer = `{"machineKey":"fixture-machine","agentToken":"fixture-agent","agentId":"agent",` +
+		`"agentName":"ada","room":"design"}`
+	f.input = `{"id":"1","op":"identity","args":{"name":"bo","scopes":"all"}}` + "\n"
+
+	got := f.run(exit.OK, "alpha", "arena", "connect", "--session=s", "--room=design")
+
+	if last := f.calls[len(f.calls)-1]; last != `PATCH /api/hep/sessions/agent {"name":"bo"}` {
+		t.Fatalf("sent %s", last)
+	}
+
+	if !strings.Contains(got, `"code":"NAME_TAKEN"`) || !strings.Contains(got, `"error":"bo is taken"`) {
+		t.Fatalf("the harness didn't learn why: %s", got)
 	}
 }
 

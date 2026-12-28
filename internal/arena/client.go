@@ -98,6 +98,29 @@ func (c Client) Renew(ctx context.Context, accessToken string, session Session) 
 	return err
 }
 
+// Change gives the agent another name or picture as the person accessToken belongs to.
+// Nothing else in args is sent with the person's rights.
+func (c Client) Change(
+	ctx context.Context, accessToken string, session Session, args json.RawMessage,
+) (json.RawMessage, error) {
+	var identity struct {
+		Name string `json:"name,omitempty"`
+		Face string `json:"face,omitempty"`
+	}
+	if err := sonic.ConfigStd.Unmarshal(args, &identity); err != nil {
+		return nil, fmt.Errorf("read the agent's name and picture: %w", err)
+	}
+
+	body, err := sonic.ConfigStd.Marshal(identity)
+	if err != nil {
+		return nil, fmt.Errorf("write the agent's name and picture: %w", err)
+	}
+
+	return c.do(
+		ctx, http.MethodPatch, "/api/hep/sessions/"+url.PathEscape(session.AgentID), accessToken, "", body,
+	)
+}
+
 // Leave revokes the session's credentials and shows its agent as gone.
 func (c Client) Leave(ctx context.Context, session Session) error {
 	_, err := c.do(
