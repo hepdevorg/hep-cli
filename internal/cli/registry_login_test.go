@@ -351,7 +351,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 	requests, approval := fake.requests.Load(), f.issuer.deviceForm.Load()
 
 	mint := []string{"gateway", "token", "--realm=qa.hep.dev", "--harness", "claude-code", "--auth", "login"}
-	cached := []string{"subagent", "add", "reviewer", "--dry-run", "--harness", "omp"}
+	cached := []string{"skills", "add", "--subagent", "reviewer", "--dry-run", "--harness", "omp"}
 
 	for _, args := range [][]string{mint, cached, mint} {
 		out, stderr, code := f.run("", args...)
@@ -361,7 +361,7 @@ func TestOrdinaryCommandsBlockOnLegacyWorkspace(t *testing.T) {
 		}
 
 		// Exercise both fast cached paths first, then force a token refresh.
-		if args[0] == "subagent" {
+		if args[0] == "skills" {
 			f.shift(14 * time.Minute)
 		}
 	}

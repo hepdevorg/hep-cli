@@ -100,7 +100,7 @@ func TestRegistryPublishSnapshot(t *testing.T) {
 			f.write("snapshot.json", input)
 			f.write("project/SKILL.md", "ambient bytes must not be included")
 
-			args := []string{"registry", "publish", "--env", "qa", "--file"}
+			args := []string{"skills", "publish", "--env", "qa", "--file"}
 			if useStdin {
 				args = append(args, "-", "--json")
 			} else {
@@ -173,7 +173,7 @@ func TestRegistryPublishDoesNotRetry(t *testing.T) {
 				}
 			})
 
-			out, stderr, code := f.run(publishSnapshot, "registry", "publish", "--file", "-", "--json")
+			out, stderr, code := f.run(publishSnapshot, "skills", "publish", "--file", "-", "--json")
 			if code != int(tc.code) || out != "" || requests.Load() != 1 ||
 				f.issuer.refreshes.Load() != refreshesAtWrite.Load() {
 				t.Fatalf("publish: code %d, %d Registry requests, %d refreshes after the write", code,
@@ -199,7 +199,7 @@ func TestRegistryPublishRefusesWithoutWrite(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 
-	args := []string{"registry", "publish", "--env", "qa", "--file", "-"}
+	args := []string{"skills", "publish", "--env", "qa", "--file", "-"}
 	if _, stderr, code := f.run(publishSnapshot, args...); code != int(exit.Auth) ||
 		!strings.Contains(stderr, "hep login --env qa") {
 		t.Fatalf("signed-out publication: code %d, %s", code, stderr)

@@ -53,6 +53,7 @@ func moreSkillsFixture(t *testing.T) (*fixture, *fakeRegistry) {
 
 type shelfReport struct {
 	Entries []struct {
+		Kind      string   `json:"kind"`
 		Name      string   `json:"name"`
 		Source    string   `json:"source"`
 		Approved  string   `json:"approved_version"`
@@ -119,10 +120,15 @@ func TestSkillsPicker(t *testing.T) {
 	f.env["LANG"] = "C.UTF-8"
 	s := f.openTTY()
 	done := s.start(f, "skills")
-	s.expect("Skills your workspace approved (hepos QA):")
-	s.expect("+ lint   new")
-	s.expect("✓ notes  up to date in Pi")
-	s.expect("↑ pdf    update in Codex")
+	s.expect("Skills and subagents your workspace approved (hepos QA):")
+	s.expect("+ lint")
+	s.expect("skill     new")
+	s.expect("✓ notes")
+	s.expect("skill     up to date in Pi")
+	s.expect("↑ pdf")
+	s.expect("skill     update in Codex")
+	s.expect("+ greeter")
+	s.expect("subagent  new")
 	s.expect("they come with the hepos plugin")
 	s.keys(" " + keyDown + " " + keyEnter)
 	s.expect("Add lint to:")
@@ -167,7 +173,7 @@ func TestSkillsPickerCancelled(t *testing.T) {
 		f, _ := moreSkillsFixture(t)
 		s := f.openTTY()
 		done := s.start(f, "skills")
-		s.expect("Skills your workspace approved")
+		s.expect("Skills and subagents your workspace approved")
 
 		if keys == "n" {
 			s.keys(" " + keyEnter)
@@ -186,8 +192,10 @@ func TestSkillsPickerCancelled(t *testing.T) {
 	}
 }
 
-// TestSubagentPicker: `hep subagent add` without --harness asks which tools,
-// each omp profile apart, the ones with hepos ticked.
+// TestSubagentPicker: `hep skills add --subagent` without --harness asks which
+// tools, each omp profile apart, the ones with hepos ticked. In the list of
+// `hep skills`, a skill to add and a subagent to take out go through one
+// question.
 func TestSubagentPicker(t *testing.T) {
 	t.Parallel()
 
@@ -195,44 +203,49 @@ func TestSubagentPicker(t *testing.T) {
 	f.withOMPProfiles()
 	f.login()
 	f.env["LANG"] = "C.UTF-8"
-	f.mustRun("", "subagent", "add", "--yes", "greeter", "--harness", "omp", "--omp-profile", "work")
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "greeter", "--harness", "omp", "--omp-profile", "work")
 
 	s := f.openTTY()
-	done := s.start(f, "subagent", "add", "reviewer")
+	done := s.start(f, "skills", "add", "--subagent", "reviewer")
 	s.expect("Add reviewer to:")
 	s.expect("○ omp")
 	s.expect("◉ omp · work")
 	s.expect("○ Claude Code")
 	s.keys(keyEnter)
-	s.expect("+ agent reviewer (ed74d11) for omp (profile work)")
+	s.expect("+ subagent reviewer (ed74d11) for omp (profile work)")
 	s.expect("Continue?")
 	s.keys("y")
 
 	if code := s.exit(done); code != 0 {
-		t.Fatalf("subagent add = %d\n%s", code, s.seen)
+		t.Fatalf("skills add --subagent = %d\n%s", code, s.seen)
 	}
 
 	if f.exists(".omp/agent/agents/reviewer.md") || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
 		t.Error("the agent is not in the ticked profile alone")
 	}
 
-	// The list of agents: untick greeter, which is first.
-	done = s.start(f, "subagent")
-	s.expect("Agents your workspace approved (hepos QA):")
+	// Tick pdf, the only skill, which is first, and untick greeter after it.
+	done = s.start(f, "skills")
+	s.expect("Skills and subagents your workspace approved (hepos QA):")
 	s.expect("✓ greeter")
-	s.keys(" " + keyEnter)
-	s.expect("- agent greeter out of omp (profile work)")
+	s.keys(" " + keyDown + " " + keyEnter)
+	s.expect("Add pdf to:")
+	s.expect("◉ omp · work")
+	s.keys(keyEnter)
+	s.expect("- subagent greeter out of omp (profile work)")
+	s.expect("+ skill pdf")
 	s.expect("Continue?")
 	s.keys("y")
 
-	if code := s.exit(done); code != 0 || f.exists(".omp/profiles/work/agent/agents/greeter.md") {
-		t.Fatalf("subagent = %d\n%s", code, s.seen)
+	if code := s.exit(done); code != 0 || f.exists(".omp/profiles/work/agent/agents/greeter.md") ||
+		!f.exists(sharedSkill) || !f.exists(".omp/profiles/work/agent/agents/reviewer.md") {
+		t.Fatalf("skills = %d\n%s", code, s.seen)
 	}
 }
 
 // TestSkillsList: without a terminal `hep skills` prints what `hep skills list`
-// does: approved and installed ones, with the tools that have them, and not
-// hepos's own.
+// does: approved and installed skills and subagents, saying which is which, with
+// the tools that have them, and not hepos's own.
 func TestSkillsList(t *testing.T) {
 	t.Parallel()
 
@@ -253,9 +266,10 @@ func TestSkillsList(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"+ lint   github.com/acme/tools   1c2d5d9  new\n",
-		"! notes  github.com/acme/skills  1c2d5d9  no longer approved in Claude Code, Codex\n",
-		"^ pdf    github.com/acme/skills  e4bb5d9 -> 5555555  update in Claude Code, Codex\n",
+		"+ lint      skill     github.com/acme/tools    1c2d5d9  new\n",
+		"! notes     skill     github.com/acme/skills   1c2d5d9  no longer approved in Claude Code, Codex\n",
+		"^ pdf       skill     github.com/acme/skills   e4bb5d9 -> 5555555  update in Claude Code, Codex\n",
+		"+ reviewer  subagent  github.com/acme/agents   ed74d11  new\n",
 		"hepos's own skills are not listed",
 	} {
 		if !strings.Contains(out, want) {
@@ -264,8 +278,19 @@ func TestSkillsList(t *testing.T) {
 	}
 
 	report := f.shelf("skills", "list")
-	if len(report.Entries) != 3 || report.Kind != "skill" {
+	if len(report.Entries) != 7 {
 		t.Fatalf("listed %+v", report)
+	}
+
+	for i, entry := range report.Entries {
+		want := "skill"
+		if i > 2 {
+			want = "agent"
+		}
+
+		if entry.Kind != want {
+			t.Errorf("listed %+v as %q, want %q", entry, entry.Kind, want)
+		}
 	}
 
 	pdf := report.Entries[2]
@@ -273,10 +298,54 @@ func TestSkillsList(t *testing.T) {
 		pdf.Installed != skillCommit || pdf.State != "update" || strings.Join(pdf.Tools, " ") != "claude-code codex" {
 		t.Errorf("listed %+v", pdf)
 	}
+}
 
-	if agents := f.shelf("subagent", "list"); len(agents.Entries) != 4 || agents.Kind != "agent" ||
-		agents.Entries[0].State != "new" {
-		t.Errorf("listed %+v", agents)
+// TestSkillsNameOneKind: skills are arguments and subagents are --subagent; a
+// command takes one kind, and `update` without names stays with the skills.
+func TestSkillsNameOneKind(t *testing.T) {
+	t.Parallel()
+
+	f, fake := moreSkillsFixture(t)
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "reviewer", "--harness", "claude-code")
+
+	runs := len(f.toolRuns())
+
+	for _, args := range [][]string{
+		{"add", "pdf", "--subagent", "reviewer"},
+		{"add", "--subagent="},
+		{"add", "acme/agents", "--subagent", "reviewer"},
+		{"update", "pdf", "--subagent", "all"},
+		{"update", "--subagent="},
+		{"remove", "pdf", "--subagent", "reviewer"},
+		{"remove"},
+		// The project preview takes one of either.
+		{"add", "acme/skills", "--skill", "pdf", "--subagent", "reviewer", "--agent", "claude-code"},
+		{"add", "acme/agents", "--subagent", "reviewer", "--agent", "codex"},
+		{"add", "acme/agents", "--subagent", "reviewer", "--agent", "claude-code", "--harness", "claude-code"},
+	} {
+		if _, stderr, code := f.run("", slices.Concat([]string{"skills"}, args, []string{"--yes"})...); code !=
+			int(exit.Usage) || strings.Contains(stderr, "unknown flag") {
+			t.Errorf("skills %q = %d, %q", args, code, stderr)
+		}
+	}
+
+	newer := newerCommit
+	fake.reviewer.Store(&newer)
+
+	if out := f.mustRun("", "skills", "update", "--yes"); !strings.Contains(out, "installed no skills") ||
+		len(f.toolRuns()) != runs {
+		t.Errorf("update of the skills touched the subagent: %q", out)
+	}
+
+	if _, stderr, code := f.run("", "skills", "remove", "--yes", "reviewer"); code != int(exit.NotFound) ||
+		!strings.Contains(stderr, "is no skill hep installed") {
+		t.Errorf("remove of a subagent as a skill = %d, %q", code, stderr)
+	}
+
+	report := f.shelf("skills", "update", "--subagent", "all", "--yes")
+	if len(report.Entries) != 1 || report.Kind != "agent" || report.Entries[0].Name != "reviewer" ||
+		!report.Entries[0].Changed {
+		t.Errorf("update --subagent all reported %+v", report)
 	}
 }
 
@@ -377,11 +446,11 @@ func TestSubagentUpdate(t *testing.T) {
 
 	f, fake := newRegistryFixture(t)
 	f.login()
-	f.mustRun("", "subagent", "add", "--yes", "reviewer", "--harness", "copilot,claude-code")
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "reviewer", "--harness", "copilot,claude-code")
 
 	newer := newerCommit
 	fake.reviewer.Store(&newer)
-	f.mustRun("", "subagent", "update", "--yes", "reviewer")
+	f.mustRun("", "skills", "update", "--yes", "--subagent", "reviewer")
 
 	for _, file := range []string{".claude/agents/reviewer.md", ".copilot/agents/reviewer.agent.md"} {
 		if got := f.read(file); got != "agent reviewer at "+newerCommit+"\n" {
@@ -843,7 +912,7 @@ func TestToolOutputOnlyWhenTheyFail(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"skills", "add", "pdf", "--harness", "codex", "--yes"},
-		{"subagent", "add", "reviewer", "--harness", "claude-code", "--yes"},
+		{"skills", "add", "--subagent", "reviewer", "--harness", "claude-code", "--yes"},
 		{"uninstall", "--yes"},
 	} {
 		if out, stderr, code := f.run("", args...); code != 0 || strings.Contains(out+stderr, "banner") {
@@ -859,7 +928,7 @@ func TestToolOutputOnlyWhenTheyFail(t *testing.T) {
 	}
 }
 
-// TestSubagentRemove: `hep subagent remove` takes the agent out of one tool, then
+// TestSubagentRemove: `hep skills remove --subagent` takes the agent out of one tool, then
 // out of the rest, with agnthub's configuration back once nothing is left;
 // another agent stays.
 func TestSubagentRemove(t *testing.T) {
@@ -869,10 +938,21 @@ func TestSubagentRemove(t *testing.T) {
 
 	f, _ := newRegistryFixture(t)
 	f.login()
-	f.mustRun("", "subagent", "add", "--yes", "reviewer", "greeter", "--harness", "claude-code,copilot")
+	f.mustRun(
+		"",
+		"skills",
+		"add",
+		"--yes",
+		"--subagent",
+		"reviewer",
+		"--subagent",
+		"greeter",
+		"--harness",
+		"claude-code,copilot",
+	)
 	f.mustRun("", "logout")
 
-	report := f.shelf("subagent", "remove", "--yes", "reviewer", "--harness", "copilot")
+	report := f.shelf("skills", "remove", "--yes", "--subagent", "reviewer", "--harness", "copilot")
 	if report.Removal == nil || len(report.Removal.Removed) != 1 || report.Removal.Removed[0].Name != "reviewer" ||
 		strings.Join(report.Removal.Removed[0].Harnesses, " ") != "copilot" {
 		t.Errorf("remove reported %+v", report)
@@ -884,19 +964,19 @@ func TestSubagentRemove(t *testing.T) {
 
 	f.write(inClaude, "mine")
 
-	if _, stderr, code := f.run("", "subagent", "remove", "--yes", "reviewer"); code != int(exit.Blocked) ||
+	if _, stderr, code := f.run("", "skills", "remove", "--yes", "--subagent", "reviewer"); code != int(exit.Blocked) ||
 		!strings.Contains(stderr, "changed since hep installed it") || f.read(inClaude) != "mine" {
 		t.Errorf("remove of an edited agent = %d, %q", code, stderr)
 	}
 
 	f.write(inClaude, "agent reviewer at "+agentCommit+"\n")
-	f.mustRun("", "subagent", "remove", "--yes", "reviewer")
+	f.mustRun("", "skills", "remove", "--yes", "--subagent", "reviewer")
 
 	if f.exists(inClaude) || f.toolsWith("reviewer") != "" || f.toolsWith("greeter") != "claude-code copilot" {
 		t.Errorf("left %+v", f.registryPackages())
 	}
 
-	f.mustRun("", "subagent", "remove", "--yes", "greeter")
+	f.mustRun("", "skills", "remove", "--yes", "--subagent", "greeter")
 
 	if f.exists(".claude/agents/greeter.md") || f.exists(".config/agnthub/config.yaml") ||
 		len(f.registryPackages()) != 0 {
@@ -924,18 +1004,18 @@ func TestAgentSkillIsOneCopy(t *testing.T) {
 		}
 	}
 
-	f.mustRun("", "subagent", "add", "--yes", "greeter", "--harness", "claude-code")
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "greeter", "--harness", "claude-code")
 	f.realDirectory(inClaude)
 
 	if f.exists(shared) {
 		t.Error("a shared copy nobody reads")
 	}
 
-	f.mustRun("", "subagent", "add", "--yes", "greeter", "--harness", "copilot")
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "greeter", "--harness", "copilot")
 	linked("added to a second tool")
-	f.mustRun("", "subagent", "remove", "--yes", "greeter", "--harness", "copilot")
+	f.mustRun("", "skills", "remove", "--yes", "--subagent", "greeter", "--harness", "copilot")
 	linked("removed from the second tool")
-	f.mustRun("", "subagent", "add", "--yes", "greeter", "--harness", "copilot")
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "greeter", "--harness", "copilot")
 	linked("added again")
 
 	// An earlier hep left both: an update links them.
@@ -944,7 +1024,7 @@ func TestAgentSkillIsOneCopy(t *testing.T) {
 	}
 
 	f.write(inClaude+"/SKILL.md", "fixture-greeter\n")
-	f.mustRun("", "subagent", "update", "--yes")
+	f.mustRun("", "skills", "update", "--subagent", "all", "--yes")
 	linked("updated")
 
 	// One the person changed is theirs.
@@ -953,22 +1033,22 @@ func TestAgentSkillIsOneCopy(t *testing.T) {
 	}
 
 	f.write(inClaude+"/SKILL.md", "mine")
-	f.mustRun("", "subagent", "update", "--yes")
+	f.mustRun("", "skills", "update", "--subagent", "all", "--yes")
 
 	if f.read(inClaude+"/SKILL.md") != "mine" {
 		t.Error("the update replaced a skill the person changed")
 	}
 
 	f.write(inClaude+"/SKILL.md", "fixture-greeter\n")
-	f.mustRun("", "subagent", "update", "--yes")
-	f.mustRun("", "subagent", "remove", "--yes", "greeter", "--harness", "claude-code")
+	f.mustRun("", "skills", "update", "--subagent", "all", "--yes")
+	f.mustRun("", "skills", "remove", "--yes", "--subagent", "greeter", "--harness", "claude-code")
 	f.realDirectory(shared)
 
 	if registry.Exists(f.path(inClaude)) {
 		t.Error("Claude Code keeps the skill")
 	}
 
-	f.mustRun("", "subagent", "remove", "--yes", "greeter")
+	f.mustRun("", "skills", "remove", "--yes", "--subagent", "greeter")
 
 	if f.exists(shared) || len(f.registryPackages()) != 0 {
 		t.Errorf("left %+v", f.registryPackages())
@@ -982,31 +1062,30 @@ func TestSkillsAskFirst(t *testing.T) {
 
 	f, _ := moreSkillsFixture(t)
 	f.mustRun("", "skills", "add", "pdf", "--harness", "codex", "--yes")
-	f.mustRun("", "subagent", "add", "reviewer", "--harness", "claude-code", "--yes")
+	f.mustRun("", "skills", "add", "--subagent", "reviewer", "--harness", "claude-code", "--yes")
 
 	before := f.read(".config/hep/gateway/install.json") + strings.Join(f.toolRuns(), "\n")
 
-	for group, name := range map[string]string{"skills": "pdf", "subagent": "reviewer"} {
-		for _, args := range [][]string{
-			{group, "add", name, "--harness", "claude-code"},
-			{group, "update"},
-			{group, "update", name},
-			{group, "remove", name},
-			{group, "remove", name, "--json"},
-		} {
-			f.terminal = slices.Contains(args, "--json")
+	changes := [][]string{{"skills", "update"}, {"skills", "update", "--subagent=all"}}
+	for _, name := range []string{"pdf", "--subagent=reviewer"} {
+		changes = append(changes, []string{"skills", "add", name, "--harness", "claude-code"},
+			[]string{"skills", "update", name}, []string{"skills", "remove", name},
+			[]string{"skills", "remove", name, "--json"})
+	}
 
-			if out, stderr, code := f.run("", args...); code != int(exit.Usage) || out != "" ||
-				!strings.Contains(stderr, "add --yes after the person agreed") {
-				t.Errorf("%q = %d, %q, %q", args, code, out, stderr)
-			}
+	for _, args := range changes {
+		f.terminal = slices.Contains(args, "--json")
 
-			f.terminal = false
-			f.mustRun("", append(args, "--dry-run")...)
+		if out, stderr, code := f.run("", args...); code != int(exit.Usage) || out != "" ||
+			!strings.Contains(stderr, "add --yes after the person agreed") {
+			t.Errorf("%q = %d, %q, %q", args, code, out, stderr)
 		}
 
-		f.mustRun("", group, "list")
+		f.terminal = false
+		f.mustRun("", append(args, "--dry-run")...)
 	}
+
+	f.mustRun("", "skills", "list")
 
 	if f.read(".config/hep/gateway/install.json")+strings.Join(f.toolRuns(), "\n") != before {
 		t.Error("a refused command changed something")
@@ -1023,15 +1102,15 @@ func TestAgentSkillInTwoVersions(t *testing.T) {
 	for _, tools := range [][2]string{{"claude-code", "copilot"}, {"copilot", "claude-code"}} {
 		f, _ := newRegistryFixture(t)
 		f.login()
-		f.mustRun("", "subagent", "add", "greeter", "--harness", tools[0], "--yes")
+		f.mustRun("", "skills", "add", "--subagent", "greeter", "--harness", tools[0], "--yes")
 		f.env["FAKE_DEPENDENCY_VERSION"] = " 2"
-		f.mustRun("", "subagent", "add", "greeter", "--harness", tools[1], "--yes")
+		f.mustRun("", "skills", "add", "--subagent", "greeter", "--harness", tools[1], "--yes")
 
 		if !registry.LinksTo(f.path(inClaude), f.path(shared)) || f.read(shared+"/SKILL.md") != "fixture-greeter 2\n" {
 			t.Errorf("%v: two copies, or the older one", tools)
 		}
 
-		f.mustRun("", "subagent", "remove", "greeter", "--yes")
+		f.mustRun("", "skills", "remove", "--subagent", "greeter", "--yes")
 
 		if registry.Exists(f.path(inClaude)) || f.exists(shared) || len(f.registryPackages()) != 0 {
 			t.Errorf("%v: left %+v", tools, f.registryPackages())
@@ -1054,7 +1133,7 @@ func TestAgentSkillInstalledByName(t *testing.T) {
 	f.env["FAKE_DEPENDENCY_VERSION"] = " 2"
 
 	f.mustRun("", "skills", "add", "fixture-greeter", "--harness", "codex", "--yes")
-	f.mustRun("", "subagent", "add", "greeter", "--harness", "claude-code", "--yes")
+	f.mustRun("", "skills", "add", "--subagent", "greeter", "--harness", "claude-code", "--yes")
 
 	byName := "fixture-greeter at " + skillCommit + "\n"
 	if !registry.LinksTo(f.path(inClaude), f.path(shared)) || f.read(shared+"/SKILL.md") != byName {
@@ -1067,7 +1146,7 @@ func TestAgentSkillInstalledByName(t *testing.T) {
 		t.Error("the agent lost its skill")
 	}
 
-	f.mustRun("", "subagent", "remove", "greeter", "--yes")
+	f.mustRun("", "skills", "remove", "--subagent", "greeter", "--yes")
 
 	if registry.Exists(f.path(inClaude)) || f.exists(shared) || len(f.registryPackages()) != 0 {
 		t.Errorf("left %+v", f.registryPackages())

@@ -27,7 +27,7 @@ func TestSubagentNamesWhatItBrings(t *testing.T) {
 	dependencyRow(fake)
 
 	s := f.openTTY()
-	done := s.start(f, "subagent", "add", "greeter", "--harness", "claude-code")
+	done := s.start(f, "skills", "add", "--subagent", "greeter", "--harness", "claude-code")
 	s.expect("agent greeter")
 	s.expect("requires skill fixture-greeter from github.com/acme/skills")
 	s.expect("Verified author: Acme (acme.example)")
@@ -43,7 +43,17 @@ func TestSubagentNamesWhatItBrings(t *testing.T) {
 	f.tty = nil
 
 	for _, flag := range []string{"--dry-run", "--yes"} {
-		out, stderr, code := f.run("", "subagent", "add", "greeter", "--harness", "claude-code", "--json", flag)
+		out, stderr, code := f.run(
+			"",
+			"skills",
+			"add",
+			"--subagent",
+			"greeter",
+			"--harness",
+			"claude-code",
+			"--json",
+			flag,
+		)
 		if code != 0 || !strings.Contains(stderr, "requires skill fixture-greeter from github.com/acme/skills") ||
 			!strings.Contains(stderr, "RED FLAG: the repository was created 9 days ago.") ||
 			!strings.Contains(out, `"requires":`) {
@@ -61,7 +71,7 @@ func TestSubagentRefusesHeposSkills(t *testing.T) {
 	f.login()
 	f.env["FAKE_AGNTHUB_DEP_REPO"] = "hepdevorg/hep-plugins"
 
-	if _, stderr, code := f.run("", "subagent", "add", "greeter", "--harness", "copilot", "--yes"); code !=
+	if _, stderr, code := f.run("", "skills", "add", "--subagent", "greeter", "--harness", "copilot", "--yes"); code !=
 		int(exit.Conflict) || !strings.Contains(stderr, "one of hepos's own skills") || len(f.toolRuns()) != 0 {
 		t.Errorf("add = %d, %q", code, stderr)
 	}
@@ -123,7 +133,7 @@ func TestSkillForPersonAndProject(t *testing.T) {
 	// What an agent brings along counts too.
 	f.write("project/.claude/skills/fixture-greeter/SKILL.md", "the project's")
 
-	if _, stderr, code := f.run("", "subagent", "add", "greeter", "--harness", "copilot", "--yes"); code !=
+	if _, stderr, code := f.run("", "skills", "add", "--subagent", "greeter", "--harness", "copilot", "--yes"); code !=
 		int(exit.Blocked) || !strings.Contains(stderr, "already has the skill fixture-greeter") {
 		t.Errorf("an agent's skill = %d, %q", code, stderr)
 	}
@@ -171,7 +181,7 @@ func TestSkillsUninstalledMeanwhile(t *testing.T) {
 
 	s := f.openTTY()
 	done := s.start(f, "skills")
-	s.expect("Skills your workspace approved")
+	s.expect("Skills and subagents your workspace approved")
 	f.editManifest(func(manifest *gateway.Manifest) { delete(manifest.Installs, "registry/qa/agnthub") })
 	// Down past lint and notes to pdf, which is installed.
 	s.keys(keyDown + keyDown + " " + keyEnter)

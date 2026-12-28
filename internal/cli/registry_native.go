@@ -14,46 +14,46 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
-// nativeFlags select the project preview: one artifact of a repository for
-// Claude Code in the working directory.
-type nativeFlags struct{ names, targets []string }
-
-// intoProject reports whether cmd's flags ask for the project preview.
-func (a artifacts) intoProject(cmd *cobra.Command) bool {
-	return cmd.Flags().Changed(a.nameFlag) || a.kind == registry.KindSkill && cmd.Flags().Changed(a.targetFlag)
+// intoProject reports whether cmd's flags ask for the project preview: one
+// skill or subagent of a repository for Claude Code in the working directory.
+func intoProject(cmd *cobra.Command) bool {
+	return cmd.Flags().Changed("skill") || cmd.Flags().Changed("agent")
 }
 
-// addToProject is `hep skills add owner/repo --skill name --agent claude-code`
-// (hep subagent: --agent name --harness claude-code). It never runs Git or an
-// upstream installer, and does not replace an existing install.
-func (a artifacts) addToProject(
-	env *Env, cmd *cobra.Command, flags artifactFlags, project nativeFlags, args []string,
+// addToProject is `hep skills add owner/repo --skill name --agent claude-code`,
+// or with --subagent name instead of --skill. It never runs Git or an upstream
+// installer, and does not replace an existing install.
+func addToProject(
+	env *Env, cmd *cobra.Command, flags artifactFlags, skills, subagents, tools, args []string,
 ) error {
 	if len(args) != 1 || !registry.GitHubRepo(args[0]) {
 		return exit.New(exit.Usage, "specify one GitHub owner/repo")
 	}
 
-	if len(project.names) != 1 || !registry.ValidName(project.names[0]) || len(project.targets) != 1 ||
-		project.targets[0] != claudeCode && (a.kind != registry.KindAgent || project.targets[0] != "claude") {
-		return exit.New(exit.Usage, "select one --"+a.nameFlag+" and --"+a.targetFlag+" claude-code")
+	kind, names := registry.KindSkill, skills
+	if len(skills) == 0 {
+		kind, names = registry.KindAgent, subagents
+	}
+
+	if len(skills)+len(subagents) != 1 || !registry.ValidName(names[0]) || len(tools) != 1 ||
+		tools[0] != claudeCode && (kind != registry.KindAgent || tools[0] != "claude") {
+		return exit.New(exit.Usage, "select one --skill or --subagent, and --agent claude-code")
 	}
 
 	for _, name := range []string{"auth", "key-stdin", "dry-run", "force", "omp-profile", "harness"} {
-		if name != a.targetFlag && cmd.Flags().Changed(name) {
-			return exit.New(
-				exit.Usage,
-				"--"+name+" does not work with --"+a.nameFlag+", which installs into this project",
-			)
+		if cmd.Flags().Changed(name) {
+			return exit.New(exit.Usage, "--"+name+" does not work with --"+artifactNoun(kind)+
+				" and --agent, which install into this project")
 		}
 	}
 
-	if a.kind == registry.KindSkill && registry.OwnSkills("github.com/"+args[0]) {
-		return errOwnSkill(project.names[0])
+	if kind == registry.KindSkill && registry.OwnSkills("github.com/"+args[0]) {
+		return errOwnSkill(names[0])
 	}
 
 	return runNativeRegistry(env, cmd, nativeRegistryOptions{
-		name: project.names[0], env: flags.envName, yes: flags.yes,
-	}, args[0], a.kind)
+		name: names[0], env: flags.envName, yes: flags.yes,
+	}, args[0], kind)
 }
 
 type nativeRegistryOptions struct {
@@ -122,7 +122,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 	}
 
 	if !options.yes {
-		ok, confirmErr := run.confirm(ctx, "Install this "+kind+" into the working directory?")
+		ok, confirmErr := run.confirm(ctx, "Install this "+artifactNoun(kind)+" into the working directory?")
 		if confirmErr != nil {
 			return confirmErr
 		}
@@ -160,7 +160,7 @@ func runNativeRegistry(env *Env, cmd *cobra.Command, options nativeRegistryOptio
 		status = "Already installed"
 	}
 
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s at %s\n", status, kind, options.name, path)
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s at %s\n", status, artifactNoun(kind), options.name, path)
 
 	return err
 }
@@ -187,7 +187,7 @@ func resolveOnceRead(
 
 		if try == 1 {
 			fmt.Fprintf(run.errOut(), "hep: The %s %s is new to hepos Registry, and AI models are reading it. "+
-				"This usually takes less than a minute.\n", kind, name)
+				"This usually takes less than a minute.\n", artifactNoun(kind), name)
 		}
 
 		if err = run.service.Sleep(ctx, readingPause); err != nil {
