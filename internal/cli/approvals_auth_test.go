@@ -36,6 +36,8 @@ const (
 )
 
 type approvalsAuthFixture struct {
+	// input is what the command reads from stdin.
+	input       string
 	t           *testing.T
 	env         cli.Env
 	now         time.Time
@@ -76,8 +78,22 @@ func (f *approvalsAuthFixture) run(want exit.Code, args ...string) string {
 	var stdout, stderr bytes.Buffer
 
 	env := f.env
-	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(""), &stdout, &stderr
+	// A command may write from several goroutines, as it can to a real stdout.
+	from, to := io.Pipe()
+	copied := make(chan error, 1)
+
+	go func() {
+		_, err := io.Copy(&stdout, from)
+		copied <- err
+	}()
+
+	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(f.input), to, &stderr
 	code := cli.Execute(f.t.Context(), &env, qaTestArgs(args))
+
+	if err := errors.Join(to.Close(), <-copied); err != nil {
+		f.t.Fatal(err)
+	}
+
 	output := stdout.String() + stderr.String()
 
 	for _, secret := range []string{
