@@ -31,7 +31,8 @@ var todoRefusals = map[string]todoRefusal{
 	"accounts_unavailable": {"it is unavailable right now", "try again shortly"},
 	"service_unavailable": {
 		"it is unavailable right now",
-		"try again shortly; before you repeat a `create` or an `ask`, `search` for it, as it may have been saved",
+		"try again shortly; before you repeat a `create` or an `ask`, look for it with `hep todo list WORDS`, as it " +
+			"may have been saved",
 	},
 	"internal_error":  {"hepos Todo failed", "try once more later, and report it if it repeats"},
 	"request_invalid": {"hepos Todo does not take this request", "update hep and try again"},
