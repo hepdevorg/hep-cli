@@ -436,15 +436,20 @@ func (b *Bridge) activity(ctx context.Context, c command) {
 	b.tellActivity(ctx)
 }
 
-// tellActivity is a hint, so a lost one is not reported.
+// tellActivity is a hint, so a lost one is not reported. A new connection and
+// the harness can tell at once, so whoever wrote what is old by now writes again.
 func (b *Bridge) tellActivity(ctx context.Context) {
 	conn, doing := b.conn.Load(), b.doing.Load()
-	if conn == nil || doing == nil {
+	if conn == nil {
 		return
 	}
 
-	//nolint:errcheck,gosec // It is told again on the next connection.
-	write(ctx, conn, frame{Type: "agent:activity", AgentID: b.Session.AgentID, Activity: *doing})
+	for told := (*string)(nil); doing != told; doing = b.doing.Load() {
+		//nolint:errcheck,gosec // It is told again on the next connection.
+		write(ctx, conn, frame{Type: "agent:activity", AgentID: b.Session.AgentID, Activity: *doing})
+
+		told = doing
+	}
 }
 
 // leave revokes the session's credentials even though ctx has ended.
