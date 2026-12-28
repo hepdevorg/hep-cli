@@ -274,8 +274,8 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 
 	frames := readFrames(reading, conn)
 
-	ask := time.NewTicker(cmp.Or(b.AskEvery, askEvery))
-	defer ask.Stop()
+	// Nothing is due before Arena knows the session.
+	var due <-chan bool
 
 	for {
 		var got incoming
@@ -283,9 +283,10 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 		select {
 		case <-ctx.Done():
 			return ready, context.Cause(ctx)
-		case <-ask.C:
-			if ready && !b.askDue(ctx) {
-				ask.Stop()
+		case isDue := <-due:
+			// Arena counts the messages of a lost answer as read, not as due.
+			if isDue || !b.lostSince.IsZero() {
+				b.fetch(ctx)
 			}
 
 			continue
@@ -303,6 +304,7 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 
 		if in.Type == "ready:ack" {
 			ready = true
+			due = b.askDue(reading)
 
 			b.emit(event{Type: "online"})
 			// Arena forgot it with the last connection.
@@ -310,9 +312,7 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 
 			// Arena may count the delivery of a lost answer as done.
 			if !b.lostSince.IsZero() {
-				if unread, err := b.readInbox(ctx); err == nil {
-					b.hand(unread, false)
-				}
+				b.fetch(ctx)
 			}
 
 			continue
@@ -352,30 +352,55 @@ func readFrames(ctx context.Context, conn *websocket.Conn) <-chan incoming {
 	return frames
 }
 
-// askDue fetches the messages that should have arrived, in case Arena's word
-// about them was lost. Arena decides what is due, because every message handed
-// to the harness can wake the agent. It returns false if Arena is too old to
-// be asked.
-func (b *Bridge) askDue(ctx context.Context) (known bool) {
-	data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, "/agent-api/message/due", nil)
-	if refused := (*APIError)(nil); errors.As(err, &refused) && refused.Status == http.StatusNotFound {
-		return false
-	}
+// askDue asks Arena from time to time whether a message should have arrived, in
+// case its word about one was lost. It passes on every answer. Arena decides
+// what is due, because every message handed to the harness can wake the agent.
+// It asks beside the connection, which has to be answered meanwhile.
+func (b *Bridge) askDue(ctx context.Context) <-chan bool {
+	answers := make(chan bool)
 
-	var answer struct {
-		Due bool `json:"due"`
-	}
+	go func() {
+		ticker := time.NewTicker(cmp.Or(b.AskEvery, askEvery))
+		defer ticker.Stop()
 
-	// Any other failure can wait for the next time.
-	if err != nil || sonic.ConfigStd.Unmarshal(data, &answer) != nil || !answer.Due {
-		return true
-	}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 
+			var answer struct {
+				Due bool `json:"due"`
+			}
+
+			data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, "/agent-api/message/due", nil)
+			if refused := (*APIError)(nil); errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+				// This Arena is too old to be asked.
+				return
+			}
+
+			// Any other failure can wait for the next time.
+			if err != nil || sonic.ConfigStd.Unmarshal(data, &answer) != nil {
+				continue
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case answers <- answer.Due:
+			}
+		}
+	}()
+
+	return answers
+}
+
+// fetch hands on what the agent has not read, without a delivery from Arena.
+func (b *Bridge) fetch(ctx context.Context) {
 	if unread, err := b.readInbox(ctx); err == nil {
 		b.hand(unread, false)
 	}
-
-	return true
 }
 
 func (b *Bridge) handle(

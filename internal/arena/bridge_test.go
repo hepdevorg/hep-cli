@@ -46,7 +46,9 @@ type room struct {
 	// the inbox is read. An older Arena does not know the question.
 	due      atomic.Bool
 	oldArena bool
-	asked    atomic.Int32
+	// slowDue leaves the question without an answer.
+	slowDue bool
+	asked   atomic.Int32
 	// lost has what each read of the inbox said about lost answers.
 	lost chan string
 	// slow keeps the inbox's answer back until it is closed. Nil means at once.
@@ -128,6 +130,22 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 
+	// It comes again and again, so it stays out of the calls a test reads.
+	if request.URL.Path == "/agent-api/message/due" {
+		r.asked.Add(1)
+
+		switch {
+		case r.slowDue:
+			<-request.Context().Done()
+		case r.oldArena:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			fmt.Fprintf(w, `{"due":%t}`, r.due.Load())
+		}
+
+		return
+	}
+
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
 		r.t.Error(err)
@@ -136,18 +154,6 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	r.bodies <- body
 
 	r.calls <- call{request.Method, request.URL.Path, request.Header.Get("Authorization")}
-
-	if request.URL.Path == "/agent-api/message/due" {
-		r.asked.Add(1)
-
-		if r.oldArena {
-			w.WriteHeader(http.StatusNotFound)
-		} else {
-			fmt.Fprintf(w, `{"due":%t}`, r.due.Load())
-		}
-
-		return
-	}
 
 	if request.URL.Path == inbox {
 		r.lost <- request.URL.Query().Get("lost")
@@ -413,6 +419,45 @@ func TestInboxIsReadOnlyWhenSomethingIsDue(t *testing.T) {
 
 	if reads := len(r.lost); reads != 1 {
 		t.Fatalf("read the inbox %d times", reads)
+	}
+}
+
+// Arena drops a connection that does not answer, and gives a delivery up.
+func TestArenaIsHeardWhileItOwesAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, nil, 5*time.Millisecond)
+	r.slowDue = true
+	conn := r.online()
+	r.askedAtLeast(1)
+
+	r.send(conn, line{"type": "ping"})
+	r.frame(conn, "pong")
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if ack := r.settled(conn); ack["type"] != "agent:deliver:ack" {
+		t.Fatalf("settled with %v", ack)
+	}
+}
+
+// Arena counts the messages of a lost answer as read, so they are never due.
+func TestLostMessagesAreFetchedWithoutReconnecting(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}}, 5*time.Millisecond)
+	r.failures.Store(5)
+	conn := r.online()
+
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if nack := r.settled(conn); nack["type"] != "agent:deliver:nack" {
+		t.Fatalf("settled with %v", nack)
+	}
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
 	}
 }
 
