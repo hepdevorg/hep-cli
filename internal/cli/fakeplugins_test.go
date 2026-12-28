@@ -23,7 +23,7 @@ const (
 	pluginRepo   = "hepdevorg/hep-plugins"
 	formerRepo   = "hepdevorg/hep-plugin"
 	qaPlugin     = "hep-qa@hepos"
-	fakeVersion  = "0.13.0"
+	fakeVersion  = "0.21.0"
 	fakeManifest = `{"version":"` + fakeVersion + `","repository":"https://github.com/` + pluginRepo + `"}`
 )
 

@@ -415,7 +415,7 @@ func describeBrainRejection(rejected *brainclient.Rejection, proposal bool) stri
 		if brainclient.ValidID(rejected.ID) {
 			read := "hep brain show"
 			if proposal {
-				read = "hep brain proposals show"
+				read = "hep brain waiting"
 			}
 
 			show = " Read it with `" + read + " " + rejected.ID + "`."

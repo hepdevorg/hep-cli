@@ -179,7 +179,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 		t.Fatalf("key store: exit %d, %s", code, output)
 	}
 
-	output, code = s.run("", "todo", "ready")
+	output, code = s.run("", "todo", "list", "--ready")
 	seen := s.requests()
 
 	if code != int(exit.OK) || len(seen) != 1 || seen[0].path != "/v1/ready" ||
@@ -191,7 +191,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 	// nothing falls back to the sign-in and nothing is sent.
 	s.ringDown = true
 
-	if output, code = s.run("", "todo", "ready"); code == int(exit.OK) || len(s.requests()) != 0 {
+	if output, code = s.run("", "todo", "list", "--ready"); code == int(exit.OK) || len(s.requests()) != 0 {
 		t.Fatalf("unreachable store: exit %d, %s", code, output)
 	}
 
@@ -233,7 +233,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 		reply(t, w, http.StatusUnauthorized, `{"status":401,"code":"authentication_required","detail":"`+key+`"}`)
 	})
 
-	output, code = s.run("", "todo", "ready")
+	output, code = s.run("", "todo", "list", "--ready")
 	if code != int(exit.Auth) || !strings.Contains(output, "unknown, expired or revoked") ||
 		!strings.Contains(output, "app.accounts.qa.hep.dev") || strings.Contains(output, key) {
 		t.Fatalf("revoked key: exit %d, %s", code, output)
@@ -247,7 +247,7 @@ func TestTodoScopedKeyFromStdin(t *testing.T) {
 
 	s.requests()
 
-	if output, code = s.run("", "todo", "ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
+	if output, code = s.run("", "todo", "list", "--ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
 		!strings.Contains(output, "hep login --env qa") {
 		t.Fatalf("after key removal: exit %d, %s", code, output)
 	}
@@ -294,7 +294,7 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 		reply(t, w, http.StatusOK, `{}`)
 	})
 
-	output, code := s.runWith(source, "todo", "ready")
+	output, code := s.runWith(source, "todo", "list", "--ready")
 	if seen := s.requests(); code != int(exit.OK) || len(seen) != 3 || len(s.waits) != 2 ||
 		s.waits[0] != time.Second {
 		t.Fatalf("retried read: exit %d, %s, %d requests, waits %v", code, output, len(seen), s.waits)
@@ -316,7 +316,7 @@ func TestTodoScopedKeyRetriesUnavailable(t *testing.T) {
 	} {
 		s.answerWith(func(w http.ResponseWriter, _ *http.Request, _ int64) { unavailable(w, tc.retryAfter) })
 
-		output, code := s.runWith(source, "todo", "ready")
+		output, code := s.runWith(source, "todo", "list", "--ready")
 		if seen := s.requests(); code != int(exit.Failure) || len(seen) != tc.requests ||
 			!strings.Contains(output, "try again shortly") {
 			t.Errorf("%s: exit %d, %d requests, %s", tc.name, code, len(seen), output)
@@ -357,7 +357,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 			t.Errorf("malformed key stored: exit %d, %s", code, output)
 		}
 
-		output, code = s.runWith(config.Source{"HEP_TODO_API_KEY": malformed}, "todo", "ready")
+		output, code = s.runWith(config.Source{"HEP_TODO_API_KEY": malformed}, "todo", "list", "--ready")
 		if code != int(exit.Auth) || strings.Contains(output, malformed) || len(s.requests()) != 0 {
 			t.Errorf("malformed HEP_TODO_API_KEY: exit %d, %s", code, output)
 		}
@@ -366,7 +366,7 @@ func TestTodoScopedKeyRefusedLocally(t *testing.T) {
 	// A hep-v1- key stored before the cutover is refused, not sent.
 	s.ring.secrets[credentials.Service+"/todo-qa.hep.dev"] = "hep-v1-" + strings.Repeat("r", 43)
 
-	if output, code := s.run("", "todo", "ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
+	if output, code := s.run("", "todo", "list", "--ready"); code != int(exit.Auth) || len(s.requests()) != 0 ||
 		strings.Contains(output, "rrrr") || !strings.Contains(output, "hep key store todo") {
 		t.Errorf("retired stored key: exit %d, %s", code, output)
 	}

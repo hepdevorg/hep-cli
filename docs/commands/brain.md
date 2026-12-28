@@ -264,7 +264,7 @@ code, tests or a shareable decision. For example:
 }
 ```
 
-Use the `id` from `hep brain scope show /projects/SLUG --json` as `project_id`,
+Use the `id` from `hep brain scopes /projects/SLUG --json` as `project_id`,
 not a repository name. Reuse the task UUID
 across retries and deferred checks. `upheld` means verified success, `disputed`
 means a counterexample, `not_applicable` records a local exception, and
@@ -409,7 +409,7 @@ down the same kind of change to that entry, Brain refuses it (exit 4) unless
 your evidence is new to the entry and to every rejected request like it (the
 entry itself doesn't count), and hep says who, when and why. If you already
 asked for the same change to this version of the entry and it still waits,
-Brain refuses it too (exit 4); find it with `hep brain proposals list`. A change
+Brain refuses it too (exit 4); find it with `hep brain waiting`. A change
 to mandatory guidance with `write`, `edit` or a delete, from outside the Brain
 console and with any sign-in, is told to be proposed instead, or made in the
 console (exit 2). An entry that
@@ -417,10 +417,10 @@ doesn't exist or that you can't read exits 3; one that isn't in force exits 4
 (a withdrawn or suspended rule needs `restore`). A Brain without proposals
 exits 6; use `edit` or `write --if-match` there.
 
-`hep brain proposals list` follows all pages. Add `--action create`, `update`
-or `delete` to filter, or `--json` for the combined results.
-`hep brain proposals show ID` prints full JSON, including historical group
-evidence and review history. Pipe a plain-text comment of at most 8192 UTF-8
+`hep brain waiting --all` lists every proposal you can see, decided ones too, and
+`hep brain waiting ID` prints one as full JSON, including historical group
+evidence and review history; see [What waits for a person](#what-waits-for-a-person).
+Pipe a plain-text comment of at most 8192 UTF-8
 bytes to `hep brain proposals comment ID --stdin`. Authors can use
 `hep brain proposals withdraw ID` to withdraw their own proposal.
 
@@ -453,15 +453,20 @@ and so on), how many objections and pieces of evidence it has, whether a person
 rejected it before, and the console link where it is decided. For an entry that
 agents haven't used enough yet, it names the `hep brain show` command that says
 what their uses still need. It follows all
-pages; `--action` and `--kind` filter, and `--json` prints the items Brain
-returned.
+pages; `--action create`, `update`, `delete` or `confirm` and `--kind decision` or
+`learning` filter, and `--json` prints the items Brain returned, as `{"items": […]}`.
+
+`hep brain waiting --all` also lists every proposed change you can see, those people accepted,
+rejected or withdrew too, with the same filters; `--json` adds them as `"proposals": […]`, each as
+Brain has it. A Brain that doesn't list what waits yet still gives these: hep says so on stderr and
+leaves `items` out. `hep brain waiting ID` prints one proposed change as JSON, with its evidence and review
+history. An entry isn't a proposed change: read it with `hep brain show ID`.
 
 hep never decides. People decide in the Brain console, in their own session: a
 workspace owner or admin can accept or reject any of these, over any waiting
 time, objection or change request, and maintainers also approve or reject
 proposed changes. No command, key or agent can do it for them. A Brain that
-doesn't list what waits yet exits 3; use `hep brain proposals list` or the
-console.
+doesn't list what waits yet exits 3; use the console.
 
 ## Brain dreaming
 
@@ -484,15 +489,12 @@ UTF-8 bytes, without control characters or leading or trailing whitespace.
 
 ```sh
 hep brain ls /me/learnings
-hep brain cat /me/learnings/note.md
+hep brain show /me/learnings/note.md --raw
 hep brain show /me/learnings/note.md --revisions --backlinks
 hep brain show "$item_id" --revision 2
-hep brain scope tree
+hep brain scopes
+hep brain scopes /projects/accounts
 ```
-
-`hep brain cat` takes the absolute vault path of a `.md` entry (`hep brain ls` lists them) and
-prints its Markdown exactly as stored; `--json` returns `{"markdown": …}`. It doesn't print the
-ETag you need to replace the entry: use `hep brain show` for that.
 
 `hep brain show` takes an item ID or a `.md` path and prints the title, path, ID, state,
 revision, ETag and text. For an entry that waits, it adds what agents' uses still need before they
@@ -504,20 +506,24 @@ one. `--revisions` adds the revision history and `--backlinks` the entries you c
 to this one, both in full. `--json` prints the item with `etag`, plus `revisions` and `backlinks`
 when asked for.
 
-`hep brain scope tree` lists the scopes you can read, indented under their parents, each with how
-you have access to it. `--json` returns `{"scopes": […]}`.
+`hep brain show PATH --raw` takes the absolute vault path of a `.md` entry (`hep brain ls` lists
+them) and prints its current Markdown exactly as stored, and nothing else; with `--json` it returns
+`{"markdown": …}`. It doesn't print the ETag you need to replace the entry, and takes no ID,
+`--revision`, `--revisions` or `--backlinks`.
+
+`hep brain scopes` lists the scopes you can read, indented under their parents, each with how
+you have access to it. `--json` returns `{"scopes": […]}`. `hep brain scopes PATH` shows one, with its
+ID, revision and access; `--json` returns that scope alone. One you can't read exits 3.
 
 ## Retrieve context and recall
 
 ```sh
-hep brain context --project accounts --path internal/auth/session.go --language go
+hep brain recall --project accounts --path internal/auth/session.go --language go
 hep brain recall "session expiry" --kind decision,learning --budget 4000
 ```
 
-`hep brain context` and `hep brain recall` print the memory Brain assembles for you as text;
-`--json` prints the whole response. They differ only in how you give the query:
-`hep brain context` takes `--query TEXT`, `hep brain recall` takes it as an optional argument.
-Both accept:
+`hep brain recall` prints the memory Brain assembles for you as text; `--json` prints the whole
+response. With a query it includes what is relevant to it; without one, what applies anyway. It accepts:
 
 | Flag | Meaning |
 |---|---|
@@ -736,7 +742,7 @@ check them before relying on them. Shared instructions
 come only from `/company` and the selected project. Access restrictions still
 apply. Anyone who can read the checkout can read the files you commit.
 
-Use `hep brain context --project accounts`, `hep brain recall --project accounts`
+Use `hep brain recall --project accounts`
 or `hep brain search --project accounts "session expiry"` to query one project
 alongside your other applicable scopes. Without `--project`, these commands use
 general resolution, including company-owned projects, not the checkout's config.

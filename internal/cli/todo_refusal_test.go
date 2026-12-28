@@ -129,6 +129,11 @@ func TestTodoRefusalShowsWhy(t *testing.T) {
 			[]string{"AC-2", "--evidence FILE"},
 			func(d todoErrorDocument) bool { return slices.Equal(d.Error.MissingCriteria, []string{"AC-2"}) },
 		},
+		{
+			"perhaps saved", `{"code":"service_unavailable"}`, http.StatusServiceUnavailable,
+			[]string{"`hep todo list WORDS --env qa`", "may have been saved"},
+			func(d todoErrorDocument) bool { return strings.Contains(d.Error.Next, "hep todo list WORDS") },
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

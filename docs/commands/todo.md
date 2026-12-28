@@ -22,7 +22,7 @@ not know.
 
 ```sh
 hep todo prime --env qa
-hep todo ready --env qa --board TODO-10 --labels backend --json
+hep todo list --env qa --ready --board TODO-10 --labels backend --json
 hep todo list --env qa --plan TODO-12 --assignee any --with refs,resolution --json
 hep todo list --env qa --mine
 hep todo claim --env qa --next --board TODO-10 --skills go --json
@@ -50,10 +50,18 @@ under way gets longer, because cutting it off could end the sign-in, but the com
 within 10 seconds. While another brief is being printed the hook does not wait: it prints its own
 and leaves the position alone, so the next brief may repeat its news.
 
-`list` prints plans, tasks and sub-tasks whatever their status, one row each, last updated first.
-Without `--assignee` it leaves out items assigned to other people or keys; `--assignee any` lists
-them too. Besides the queue filters it takes `--kind plan|task|subtask`, `--mine` (every item you
-hold a live claim on), and `--open` or `--closed-since TIMESTAMP` (RFC3339; open items stay).
+`list` has three answers, each a page at a time:
+
+| Command | What it lists | Closed items | Items of other people or keys |
+|---|---|---|---|
+| Rows: `hep todo list` | Plans, tasks and sub-tasks, a full row each, last updated first | Listed; `--open` leaves them out, `--closed-since` keeps the recent ones | Only with `--assignee any`; `--mine` lists every item you hold |
+| Ready work: `hep todo list --ready` | What can be claimed now, ID and title (`--json`: acceptance criteria and answers too), in claim order | Never | Only with `--assignee any` |
+| Search: `hep todo list WORDS`, or with `--status`, or `--kind board\|decision\|external` | Items of any kind whose title or body has the words, ID and title (`--json`: acceptance criteria and answers too), last updated first | Listed; `--status open` or another status leaves them out | Only with `--assignee any` |
+
+All three take the queue filters. A search without `--kind` covers every kind, also boards, decisions and
+external items; `hep todo list ''` matches them all. `--mine`, `--open`, `--closed-since` and `--with` go
+with rows only, and `--limit` with `--ready` only: hep refuses the others (exit 2) instead of leaving
+them out. Rows also take `--kind plan|task|subtask` and `--closed-since TIMESTAMP` (RFC3339; open items stay).
 Each row names its board, and `--json` its plan too (`plan_id`); `--board` and `--plan` combine.
 `--with refs,resolution` adds each item's references and, for a closed one, the first line of its
 completion note.
@@ -90,9 +98,9 @@ hep todo link --env qa TODO-12 blocks TODO-13
 hep todo link --env qa TODO-12 blocks TODO-13 --remove
 hep todo comment --env qa TODO-12 'The upstream change landed.'
 hep todo comment --env qa TODO-12 --file review.md
-hep todo search --env qa 'upstream change' --board TODO-10 --json
-hep todo search --env qa 'team' --kind board --json
-hep todo search --env qa --kind task --status blocked --json
+hep todo list --env qa 'upstream change' --board TODO-10 --json
+hep todo list --env qa 'team' --kind board --json
+hep todo list --env qa --kind task --status blocked --json
 hep todo ask --env qa question.json --json
 hep todo wait --env qa TODO-14 --timeout 30s --json
 hep todo wait --env qa TODO-14 --cursor 123 --timeout 30s --json
@@ -175,8 +183,8 @@ decision IDs with `wait` and `show --full`; the `inbox` URL from `ask` or
 For a gate, `show --full` prints what each option does to the plan and who may answer.
 `wait` is one long poll (up to 60 seconds). Omit `--cursor` to wait from now,
 or pass the returned `cursor` to keep watching without missing events.
-`ready`, `list` and `search` use `--after` with the returned `next` for the next page.
-`search --kind` takes any kind and `--status` a status name or category.
+`list` uses `--after` with the returned `next` for the next page, whatever it lists.
+Its `--status` takes a status name or category.
 Queue filters are `--board`, `--plan`, `--labels`, `--skills` and `--assignee`. `--board` takes the
 board's tasks with their sub-tasks, whatever their plan; with `list --kind plan`, the plans with a task on it.
 `--plan` takes a plan or a board and limits the work to it and everything below it.
@@ -204,7 +212,7 @@ Run the Cobra command and SDK transport fixtures with
 `go test ./internal/cli -run '^TestTodo'`. These use a fixture home and injected
 transport, not Todo credentials or a live environment.
 
-`hep todo ready --limit N` sets the page size, at most 50; omit it (or pass `0`) for the server's
+`hep todo list --ready --limit N` sets the page size, at most 50; omit it (or pass `0`) for the server's
 default. `--lease-seconds N` on `claim` and `heartbeat` asks for a lease of that length; omitted or
 `0`, the server's default applies. `hep todo update ID --title TEXT` replaces the title.
 `hep todo done` takes `--outcome done` (the default) or `--outcome canceled`, and `--note TEXT` as

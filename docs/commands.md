@@ -48,14 +48,15 @@
 | `hep alpha arena deployment start --title NAME --to ENVIRONMENT --version VERSION`, `deployment update ID` | Show a deployment [as a card that changes while it runs](commands/arena.md#show-a-deployment-in-a-room) |
 | `hep alpha arena webhook create --name NAME [--room NAME]`, `webhook list`, `webhook delete ID` | Manage the URLs that [let apps post to a room](commands/arena.md#let-an-app-post-to-a-room) (`create` refuses a terminal) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |
-| `hep brain proposals list [--action create\|update\|delete]`, `hep brain proposals show ID` | Inspect [mandatory proposals and review history](commands/brain.md#brain-proposals) |
-| `hep brain waiting [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it |
+| `hep brain waiting [--all] [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it; `--all` adds every proposed change, decided ones too |
+| `hep brain waiting ID` | Print one [proposed change](commands/brain.md#brain-proposals) with its evidence and review history |
+| `hep brain scopes [PATH]` | List the [scopes you can read](commands/brain.md#read-entries-and-scopes), or show one |
 | `hep brain write PATH`, `hep brain edit PATH` | Write personal memory or propose a [mandatory change](commands/brain.md#brain-proposals) to an accepted learning |
 | `hep brain propose --stdin` | [Propose a change to mandatory guidance](commands/brain.md#propose-a-mandatory-change) with the evidence for it |
 | `hep brain give-evidence --stdin` | [Give evidence for a shared entry that waits](commands/brain.md#give-evidence-for-an-entry-that-waits) |
 | `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project (asks which in a terminal) and render [Brain instructions](commands/brain.md#brain-instructions) in a Git checkout |
-| `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
+| `hep brain recall [QUERY] [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions |
 | `hep brain health [--filter CATEGORY] [--cursor CURSOR] [--limit N]` | [Read vault health](commands/brain.md#brain-health) counts, composition and items you can read |
 | `hep brain compare --stdin`, `hep brain capture --stdin [--compare]` | [Compare and capture](commands/brain.md#compare-and-capture) a shared decision or learning |

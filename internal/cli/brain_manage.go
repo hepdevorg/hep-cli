@@ -182,30 +182,27 @@ type brainScope struct {
 	Revision int64  `json:"revision"`
 }
 
-func (c *brainCommands) scope() *cobra.Command {
-	group := brainGroup("scope", "Inspect readable Brain scopes")
-	group.AddCommand(
-		&cobra.Command{
-			Use: "tree", Short: "List readable scopes in their hierarchy", Args: noArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error { return c.scopes(cmd, "") },
-		},
-		&cobra.Command{
-			Use: "show <path>", Short: "Show one readable scope", Args: brainArgs(1, 1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				path := strings.TrimSuffix(args[0], "/")
-				if !brainclient.ValidScope(path) {
-					return exit.New(exit.Usage, "provide a Brain scope root, such as /teams/payments or /me")
-				}
+func (c *brainCommands) scopes() *cobra.Command {
+	return &cobra.Command{
+		Use: "scopes [path]", Short: "List the scopes you can read in their hierarchy, or show one",
+		Args: brainArgs(0, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return c.showScopes(cmd, "")
+			}
 
-				return c.scopes(cmd, path)
-			},
-		},
-	)
+			path := strings.TrimSuffix(args[0], "/")
+			if !brainclient.ValidScope(path) {
+				return exit.New(exit.Usage, "provide a Brain scope root, such as /teams/payments or /me")
+			}
 
-	return group
+			return c.showScopes(cmd, path)
+		},
+	}
 }
 
-func (c *brainCommands) scopes(cmd *cobra.Command, path string) error {
+// showScopes prints the scope at path, or the tree of all of them without one.
+func (c *brainCommands) showScopes(cmd *cobra.Command, path string) error {
 	run, err := c.run(cmd)
 	if err != nil {
 		return err
@@ -315,15 +312,28 @@ func printBrainScopeTree(out io.Writer, scopes []brainScope) error {
 
 func (c *brainCommands) show() *cobra.Command {
 	var (
-		revisions, backlinks bool
-		revision             int64
+		revisions, backlinks, raw bool
+		revision                  int64
 	)
 
 	cmd := &cobra.Command{
 		Use:   "show <id|path>",
-		Short: "Show a Brain item and its revision, history or backlinks",
+		Short: "Show a Brain item and its revision, history or backlinks, or its Markdown with --raw",
 		Args:  brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if raw {
+				if revisions || backlinks || cmd.Flags().Changed("revision") {
+					return exit.New(exit.Usage, "--raw prints the current Markdown only; use it without --revision, "+
+						"--revisions and --backlinks")
+				}
+
+				if err := brainPathArgs(cmd, args); err != nil {
+					return err
+				}
+
+				return c.showRaw(cmd, args[0])
+			}
+
 			if cmd.Flags().Changed("revision") && revision < 1 {
 				return exit.New(exit.Usage, "--revision must be a positive revision number")
 			}
@@ -334,6 +344,8 @@ func (c *brainCommands) show() *cobra.Command {
 	cmd.Flags().BoolVar(&revisions, "revisions", false, "Include revision history")
 	cmd.Flags().BoolVar(&backlinks, "backlinks", false, "Include readable backlinks")
 	cmd.Flags().Int64Var(&revision, "revision", 0, "Show a specific revision")
+	cmd.Flags().BoolVar(&raw, "raw", false, "Print the Markdown at this path exactly as stored, and nothing else "+
+		"(with --json: as the markdown field)")
 
 	return cmd
 }

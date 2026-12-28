@@ -193,7 +193,7 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 		return ctx.Err()
 	}
 
-	if code, _ := runTodoAuthCLI(env, "todo", "ready"); code != int(exit.Auth) || polls != 0 || calls != 0 {
+	if code, _ := runTodoAuthCLI(env, "todo", "list", "--ready"); code != int(exit.Auth) || polls != 0 || calls != 0 {
 		t.Fatal("Todo used the retired product credential or started a login")
 	}
 
@@ -214,17 +214,17 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 		}
 	}
 
-	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "prod"); code != int(exit.Auth) || calls != 0 {
+	if code, _ = runTodoAuthCLI(env, "todo", "list", "--ready", "--env", "prod"); code != int(exit.Auth) || calls != 0 {
 		t.Fatalf("QA sign-in was not isolated from production (exit %d, calls %d)", code, calls)
 	}
 
-	if code, _ = runTodoAuthCLI(env, "todo", "ready"); code != int(exit.OK) || refreshes != 1 {
+	if code, _ = runTodoAuthCLI(env, "todo", "list", "--ready"); code != int(exit.OK) || refreshes != 1 {
 		t.Fatalf("Todo did not mint its own token (exit %d, refreshes %d)", code, refreshes)
 	}
 
 	now = now.Add(5 * time.Minute)
 
-	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "qa"); code != int(exit.OK) || refreshes != 2 {
+	if code, _ = runTodoAuthCLI(env, "todo", "list", "--ready", "--env", "qa"); code != int(exit.OK) || refreshes != 2 {
 		t.Fatalf("Todo did not refresh its expired token (exit %d, refreshes %d)", code, refreshes)
 	}
 
@@ -242,7 +242,7 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 		t.Fatal("logout touched the retired product credential or kept the shared session")
 	}
 
-	code, output = runTodoAuthCLI(env, "todo", "ready", "--env", "qa")
+	code, output = runTodoAuthCLI(env, "todo", "list", "--ready", "--env", "qa")
 	if code != int(exit.Auth) || !strings.Contains(output, "hep login --env qa") || calls != 2 {
 		t.Fatalf("missing Todo sign-in did not fail closed (exit %d, calls %d)", code, calls)
 	}
@@ -295,14 +295,14 @@ func TestTodoAuthRefusesInvalidKeyAndRedirect(t *testing.T) {
 	const malformedKey = "hep-v1-pasted-incorrect-key"
 
 	env.Source["HEP_TODO_API_KEY"] = malformedKey
-	code, output := runTodoAuthCLI(env, "todo", "ready")
+	code, output := runTodoAuthCLI(env, "todo", "list", "--ready")
 
 	if code != int(exit.Auth) || strings.Contains(output, malformedKey) || calls != 0 {
 		t.Fatal("malformed key was accepted, transmitted, or disclosed")
 	}
 
 	env.Source["HEP_TODO_API_KEY"] = validSecret
-	code, output = runTodoAuthCLI(env, "todo", "ready")
+	code, output = runTodoAuthCLI(env, "todo", "list", "--ready")
 
 	if code == int(exit.OK) || strings.Contains(output, validSecret) || calls != 1 {
 		t.Fatal("Todo key API request did not fail closed on redirect")

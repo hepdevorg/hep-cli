@@ -54,7 +54,7 @@ Install agents and skills your workspace has approved for your coding assistant.
 
 ### hepos Todo
 
-Find work that's ready for you or an agent to pick up. Run `hep todo ready` to list ready tasks without claiming anything. [Todo commands](docs/commands/todo.md#hep-todo)
+Find work that's ready for you or an agent to pick up. Run `hep todo list --ready` to list ready tasks without claiming anything. [Todo commands](docs/commands/todo.md#hep-todo)
 
 ### hepos Approvals
 

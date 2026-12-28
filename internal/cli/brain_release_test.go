@@ -14,7 +14,7 @@ import (
 
 func TestBrainReleaseRetrieval(t *testing.T) {
 	for _, tc := range []struct{ command, endpoint string }{
-		{"context", "/v1/context:assemble"}, {"recall", "/v1/context:assemble"}, {"search", "/v1/search"},
+		{"recall", "/v1/context:assemble"}, {"search", "/v1/search"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -47,13 +47,8 @@ func TestBrainReleaseRetrieval(t *testing.T) {
 
 			args := []string{
 				tc.command, "--project", "refunds", "--kind", "learning,decision", "--path", "internal/payments",
-				"--path", "internal/refunds", "--budget", "3000", "--as-of", "2026-03-03",
+				"--path", "internal/refunds", "--budget", "3000", "--as-of", "2026-03-03", "partial refunds",
 			}
-			if tc.command == "context" {
-				args = append(args, "--query")
-			}
-
-			args = append(args, "partial refunds")
 
 			want := "# Refunds\n"
 			if tc.command == "search" {
@@ -89,7 +84,7 @@ func TestBrainRetrievalWithoutProjectKeepsGeneralResolution(t *testing.T) {
 	})
 	brainCheckout(t, &env)
 
-	out, _ := brainExecute(t, env, "", exit.OK, "context")
+	out, _ := brainExecute(t, env, "", exit.OK, "recall")
 	if out != "General" {
 		t.Fatalf("general context = %q", out)
 	}
@@ -100,12 +95,12 @@ func TestBrainRetrievalRejectsInvalidProjectInsteadOfBroadening(t *testing.T) {
 		t.Error("invalid project reached the service")
 	})
 	for _, args := range [][]string{
-		{"context", "--repo", "acme/refunds"},
+		{"recall", "--repo", "acme/refunds"},
 		{"recall", "--project="},
 		{"search", "payments", "--project", "acme/refunds"},
-		{"context", "--project", "/projects/refunds"},
-		{"context", "--project", "Refunds"},
-		{"context", "--project", strings.Repeat("a", 64)},
+		{"recall", "--project", "/projects/refunds"},
+		{"recall", "--project", "Refunds"},
+		{"recall", "--project", strings.Repeat("a", 64)},
 	} {
 		brainExecute(t, env, "", exit.Usage, args...)
 	}

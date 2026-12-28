@@ -48,9 +48,8 @@ type publishCall struct {
 }
 
 type publishFixture struct {
-	env    *cli.Env
-	calls  []publishCall
-	opened []string
+	env   *cli.Env
+	calls []publishCall
 }
 
 // newPublishFixture is a home directory whose Publish API answers each
@@ -86,11 +85,6 @@ func newPublishFixture(t *testing.T, reply func(publishCall) *http.Response) *pu
 
 				return reply(call), nil
 			})},
-		},
-		OpenURL: func(_ context.Context, url string) error {
-			f.opened = append(f.opened, url)
-
-			return nil
 		},
 	}
 
@@ -137,6 +131,11 @@ func TestPublishCommands(t *testing.T) {
 			want:    "demo  r2  published  public  https://qa.hepvw.com/demo/\n",
 		},
 		{
+			name: "ls takes the last tag", args: []string{"ls", "--tag", "a", "--tag", "b"}, response: page(publishEntry),
+			targets: []string{"GET /v1/documents?tag=b"},
+			want:    "demo  r2  published  public  https://qa.hepvw.com/demo/\n",
+		},
+		{
 			name: "access", args: []string{"access", "demo"}, response: publishAccessView,
 			targets: []string{"GET /v1/documents/demo/access"},
 			want: "Access: restricted\nViewers: Ann <a@x>, b@y\nCreator: Cy <c@x>\n" +
@@ -174,8 +173,8 @@ func TestPublishCommands(t *testing.T) {
 			want:     "r2  2026-11-30 14:00 UTC  Demo (restored from r1)\n",
 		},
 		{
-			name: "search", args: []string{"search", "hello world", "--tag", "a,b"}, response: page(item),
-			targets: []string{"GET /v1/search?q=hello+world&tag=a&tag=b"},
+			name: "search", args: []string{"ls", "hello world", "--tag", "a,b", "--tag", "c"}, response: page(item),
+			targets: []string{"GET /v1/search?q=hello+world&tag=a&tag=b&tag=c"},
 			want:    "demo  Demo  https://qa.hepvw.com/demo/\n",
 		},
 		{
@@ -190,12 +189,14 @@ func TestPublishCommands(t *testing.T) {
 			want:    "Unpublished demo; its addresses answer 404 until you publish or restore it.\n",
 		},
 		{
-			name: "get pinned revision", args: []string{"get", "demo@1/css/site.css"}, response: "body{color:red}",
+			name: "one file of a revision", args: []string{"fetch", "demo@1/css/site.css"}, response: "body{color:red}",
 			targets: []string{"GET /v1/documents/demo/revisions/1/files/css/site.css"}, want: "body{color:red}",
 		},
 		{
-			name: "open", args: []string{"open", "demo"}, response: publishEntry,
-			targets: []string{"GET /v1/documents/demo"}, want: "Opened https://qa.hepvw.com/demo/\n",
+			name: "one file with --revision and --json", args: []string{
+				"fetch", "demo/css/site.css", "--revision", "1", "--json",
+			}, response: "body{color:red}",
+			targets: []string{"GET /v1/documents/demo/revisions/1/files/css/site.css"}, want: "body{color:red}",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -524,8 +525,10 @@ func TestPublishRefusalsBeforeAnyRequest(t *testing.T) {
 		{"push a missing path", []string{"push", "demo", filepath.Join(t.TempDir(), "missing")}},
 		{"push without a path", []string{"push", "demo"}},
 		{"restore without a revision", []string{"restore", "demo"}},
-		{"get without a path", []string{"get", "demo"}},
-		{"get revision 0", []string{"get", "demo@0/index.html"}},
+		{"fetch an empty path", []string{"fetch", "demo/"}},
+		{"fetch a file of revision 0", []string{"fetch", "demo@0/index.html"}},
+		{"fetch two revisions", []string{"fetch", "demo@1", "--revision", "2"}},
+		{"search with a state", []string{"ls", "words", "--state", "all"}},
 		{"fetch revision 0", []string{"fetch", "demo", "--revision", "0"}},
 		{"access without a slug", []string{"access"}},
 		// --viewer names the Viewers of restricted Access only, each a plain email.
@@ -606,16 +609,34 @@ func TestPublishFetchNeverOverwrites(t *testing.T) {
 	}
 }
 
-func TestPublishOpenOnlyHandsOutWebAddresses(t *testing.T) {
+// One file of the current revision, saved under --output, which is never
+// overwritten either.
+func TestPublishFetchSavesOneFile(t *testing.T) {
 	t.Parallel()
 
-	f := newPublishFixture(t, func(publishCall) *http.Response {
-		return todoAuthReply(http.StatusOK, strings.Replace(publishEntry, "https://qa.hepvw.com/demo/\"",
-			"file:///etc/passwd\"", 1))
-	})
+	f := newPublishFixture(t, func(call publishCall) *http.Response {
+		if strings.Contains(call.target, "/files/") {
+			return todoAuthReply(http.StatusOK, "body{}")
+		}
 
-	if _, _, code := f.run("open", "demo"); code != int(exit.Failure) || len(f.opened) != 0 {
-		t.Fatalf("a non-https address was opened (exit %d, opened %v)", code, f.opened)
+		return todoAuthReply(http.StatusOK, publishEntry)
+	})
+	output := filepath.Join(t.TempDir(), "site.css")
+
+	for _, want := range []exit.Code{exit.OK, exit.Usage} {
+		if _, stderr, code := f.run("fetch", "demo/css/site.css", "--output", output); code != int(want) {
+			t.Fatalf("exit %d, want %d: %q", code, want, stderr)
+		}
+	}
+
+	if got := f.targets()[:2]; !slices.Equal(got, []string{
+		"GET /v1/documents/demo", "GET /v1/documents/demo/revisions/2/files/css/site.css",
+	}) {
+		t.Fatalf("requests %v", got)
+	}
+
+	if saved, err := os.ReadFile(filepath.Clean(output)); err != nil || string(saved) != "body{}" {
+		t.Fatalf("saved %q: %v", saved, err)
 	}
 }
 
@@ -728,7 +749,7 @@ func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 	run(exit.OK, "", "login")
 	f.shift(7*24*time.Hour - time.Minute)
 
-	run(exit.OK, "", "todo", "ready")
+	run(exit.OK, "", "todo", "list", "--ready")
 	run(exit.OK, "", "publish", "ls")
 
 	todoClaims, _ := claimsOf(strings.TrimPrefix(todoBearer, "Bearer "))
@@ -761,7 +782,7 @@ func TestDirectProductsShareOneSignInButNotBearerOrKey(t *testing.T) {
 		t.Fatal("logout did not revoke only the shared human sign-in")
 	}
 
-	run(exit.Auth, "", "todo", "ready")
+	run(exit.Auth, "", "todo", "list", "--ready")
 	run(exit.OK, "", "key", "remove", "publish")
 	run(exit.Auth, "", "publish", "ls")
 

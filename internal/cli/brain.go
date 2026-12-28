@@ -63,17 +63,15 @@ func brainCommand(env *Env) *cobra.Command {
 		"(see hep workspaces list --json); exit 10 when the credential is for another one")
 	group.AddCommand(
 		c.list(),
-		c.cat(),
 		c.edit(),
 		c.write(),
 		c.reads(),
-		c.scope(),
+		c.scopes(),
 		c.category(),
 		c.show(),
 		c.proposals(),
 		c.waiting(),
-		c.retrieve("context", "Assemble effective Brain context"),
-		c.retrieve("recall", "Recall relevant Brain memory"),
+		c.recall(),
 		c.search(),
 		c.related(),
 		c.memory("compare", "Compare a shared Markdown draft with readable Brain entries"),
@@ -531,31 +529,26 @@ func printBrainMarkdownJSON(cmd *cobra.Command, markdown string) error {
 	}{markdown})
 }
 
-func (c *brainCommands) cat() *cobra.Command {
-	return &cobra.Command{
-		Use:   "cat <path>",
-		Short: "Print canonical Markdown verbatim or as the markdown field with --json",
-		Args:  brainPathArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			run, err := c.run(cmd)
-			if err != nil {
-				return err
-			}
-
-			doc, err := run.document(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-
-			if jsonOutput(cmd) {
-				return printBrainMarkdownJSON(cmd, string(doc.Markdown))
-			}
-
-			_, err = cmd.OutOrStdout().Write(doc.Markdown)
-
-			return err
-		},
+// showRaw prints the Markdown at path as Brain stores it, byte for byte, or as
+// the markdown field with --json.
+func (c *brainCommands) showRaw(cmd *cobra.Command, path string) error {
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
 	}
+
+	doc, err := run.document(cmd.Context(), path)
+	if err != nil {
+		return err
+	}
+
+	if jsonOutput(cmd) {
+		return printBrainMarkdownJSON(cmd, string(doc.Markdown))
+	}
+
+	_, err = cmd.OutOrStdout().Write(doc.Markdown)
+
+	return err
 }
 
 func (c *brainCommands) edit() *cobra.Command {

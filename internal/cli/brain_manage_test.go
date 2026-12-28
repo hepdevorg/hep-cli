@@ -219,17 +219,17 @@ func TestBrainManagementScopeAndItem(t *testing.T) {
 		}
 	})
 
-	out, _ := brainExecute(t, env, "", exit.OK, "scope", "tree")
+	out, _ := brainExecute(t, env, "", exit.OK, "scopes")
 	if out != "/company (company)\n  /teams/payments (member)\n" {
 		t.Fatalf("scope tree = %q", out)
 	}
 
-	out, _ = brainExecute(t, env, "", exit.OK, "scope", "show", "/teams/payments")
+	out, _ = brainExecute(t, env, "", exit.OK, "scopes", "/teams/payments")
 	if !strings.Contains(out, "Revision: 2") {
 		t.Fatalf("scope detail = %q", out)
 	}
 
-	brainExecute(t, env, "", exit.NotFound, "scope", "show", "/teams/hidden")
+	brainExecute(t, env, "", exit.NotFound, "scopes", "/teams/hidden")
 
 	out, _ = brainExecute(t, env, "", exit.OK, "show", brainItemPath, "--revisions", "--backlinks", "--json")
 
@@ -255,11 +255,21 @@ func TestBrainProposalFilteredPages(t *testing.T) {
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		if r.URL.Path != "/v1/proposals" || query.Get("action") != "delete" {
+		if query.Get("action") != "delete" {
 			t.Error("lost deletion filter")
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+
+		if r.URL.Path == "/v1/waiting" && query.Get("pending") == "1" {
+			fmt.Fprint(w, `{"items":[]}`)
+
+			return
+		}
+
+		if r.URL.Path != "/v1/proposals" || query.Has("pending") {
+			t.Errorf("unexpected request %s", r.URL)
+		}
 
 		switch query.Get("cursor") {
 		case "":
@@ -273,9 +283,9 @@ func TestBrainProposalFilteredPages(t *testing.T) {
 		}
 	})
 
-	brainExecute(t, env, "", exit.Usage, "proposals", "list", "--action", "delete&cursor=x")
+	brainExecute(t, env, "", exit.Usage, "waiting", "--all", "--action", "delete&cursor=x")
 
-	out, _ := brainExecute(t, env, "", exit.OK, "proposals", "list", "--action", "delete")
+	out, _ := brainExecute(t, env, "", exit.OK, "waiting", "--all", "--action", "delete")
 	if !strings.Contains(out, "Old guide") || !strings.Contains(out, "2 changes requested") ||
 		!strings.Contains(out, "old-notes.md") {
 		t.Fatalf("missing proposal details: %q", out)
@@ -324,6 +334,8 @@ func TestBrainProposalGroupReview(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/waiting":
+			fmt.Fprint(w, `{"items":[]}`)
 		case "GET /v1/proposals":
 			fmt.Fprint(w, `{"proposals":[`+summary+`]}`)
 		case "GET " + brainProposalRoute:
@@ -335,12 +347,12 @@ func TestBrainProposalGroupReview(t *testing.T) {
 		}
 	})
 
-	out, _ := brainExecute(t, env, "", exit.OK, "proposals", "list")
+	out, _ := brainExecute(t, env, "", exit.OK, "waiting", "--all")
 	if !strings.Contains(out, "group (2 changes)") || !strings.Contains(out, "Combine guides") {
 		t.Fatalf("list hid group size or title: %q", out)
 	}
 
-	out, _ = brainExecute(t, env, "", exit.OK, "proposals", "show", brainProposalID)
+	out, _ = brainExecute(t, env, "", exit.OK, "waiting", brainProposalID)
 	for _, value := range []string{`"group_stale":true`, `"can_approve":false`, "Private draft", brainItemID} {
 		if !strings.Contains(out, value) {
 			t.Fatalf("show lost group evidence or review state: %q", out)
@@ -398,6 +410,8 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 		)
 
 		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/waiting":
+			fmt.Fprint(w, `{"items":[]}`)
 		case "GET /v1/proposals":
 			fmt.Fprint(w, `{"proposals":[`+proposal+`]}`)
 		case "GET " + brainProposalRoute:
@@ -420,12 +434,12 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 		}
 	})
 
-	out, _ := brainExecute(t, env, "", exit.OK, "proposals", "list")
+	out, _ := brainExecute(t, env, "", exit.OK, "waiting", "--all")
 	if !strings.Contains(out, "pending") || !strings.Contains(out, brainProposalID) {
 		t.Fatalf("proposal list = %q", out)
 	}
 
-	brainExecute(t, env, "", exit.OK, "proposals", "show", brainProposalID)
+	brainExecute(t, env, "", exit.OK, "waiting", brainProposalID)
 
 	out, _ = brainExecute(t, env, "", exit.OK, "proposals", "withdraw", brainProposalID)
 	if !strings.Contains(out, "withdrawn") {
@@ -464,7 +478,7 @@ func TestBrainManagementProposalsPolicyAndAPI(t *testing.T) {
 
 // Main's QA check: a path outside every scope, which no entry has, said
 // "provide a supported Brain API method and /v1 path" from show and a vague
-// refusal from cat. It is refused before Brain, saying how a path starts.
+// refusal from show --raw. It is refused before Brain, saying how a path starts.
 func TestBrainPathOutsideEveryScope(t *testing.T) {
 	t.Parallel()
 
@@ -474,7 +488,7 @@ func TestBrainPathOutsideEveryScope(t *testing.T) {
 	)
 
 	for _, args := range [][]string{
-		{"show", "/nope.md"}, {"cat", "/nope.md"}, {"ls", "/nope/"}, {"write", "/nope.md"},
+		{"show", "/nope.md"}, {"show", "/nope.md", "--raw"}, {"ls", "/nope/"}, {"write", "/nope.md"},
 	} {
 		if _, stderr := brainExecute(t, env, "x", exit.Usage, args...); !strings.Contains(stderr,
 			"a Brain path starts with its scope") {

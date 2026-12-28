@@ -16,7 +16,7 @@ func TestBrainMarkdownJSON(t *testing.T) {
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/vault"+brainItemPath || r.Header.Get("Accept") != "text/markdown" {
-			t.Error("cat did not request canonical Markdown")
+			t.Error("show --raw did not request canonical Markdown")
 		}
 
 		w.Header().Set("Content-Type", "text/markdown")
@@ -27,9 +27,9 @@ func TestBrainMarkdownJSON(t *testing.T) {
 		Markdown string `json:"markdown"`
 	}
 
-	out, _ := brainExecute(t, env, "", exit.OK, "cat", brainItemPath, "--json")
+	out, _ := brainExecute(t, env, "", exit.OK, "show", brainItemPath, "--raw", "--json")
 	if err := sonic.Unmarshal([]byte(out), &result); err != nil || result.Markdown != document {
-		t.Fatalf("cat did not round-trip Markdown through JSON: %q", out)
+		t.Fatalf("show --raw did not round-trip Markdown through JSON: %q", out)
 	}
 
 	plain, _ := brainExecute(t, env, "", exit.OK, "decision", "new", "--scope", "/teams/payments")
@@ -38,6 +38,17 @@ func TestBrainMarkdownJSON(t *testing.T) {
 	if err := sonic.Unmarshal([]byte(out), &result); err != nil || result.Markdown != plain ||
 		!strings.Contains(result.Markdown, "/teams/payments/decisions/") {
 		t.Fatalf("decision JSON lost the scoped template: %q", out)
+	}
+
+	// Raw is the current text at a path: anything else asked with it is refused,
+	// not left out.
+	for _, args := range [][]string{
+		{brainItemID},
+		{brainItemPath, "--revision", "2"},
+		{brainItemPath, "--revisions"},
+		{brainItemPath, "--backlinks"},
+	} {
+		brainExecute(t, env, "", exit.Usage, append([]string{"show", "--raw"}, args...)...)
 	}
 }
 

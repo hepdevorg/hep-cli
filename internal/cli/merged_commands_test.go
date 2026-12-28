@@ -1,0 +1,35 @@
+package cli_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/hepdevorg/hep-cli/internal/exit"
+)
+
+// The commands merged into others are gone, without an alias: an old form is a
+// usage error that asks nothing of hepos, so a script that still has one stops
+// there instead of doing something else.
+func TestMergedCommandsAreGone(t *testing.T) {
+	t.Parallel()
+
+	const id = "00000000-0000-7000-8000-000000000001"
+
+	for _, line := range []string{
+		"brain context", "brain context --query expiry", "brain cat /me/learnings/note.md",
+		"brain scope tree", "brain scope show /company", "brain proposals list", "brain proposals show " + id,
+		"todo ready", "todo ready --limit 5", "todo search", "todo search words",
+		"publish get demo/index.html", "publish search words", "publish open demo",
+	} {
+		stdout, stderr, code := run(t, strings.Fields(line)...)
+		if code != int(exit.Usage) || stdout != "" || !strings.HasPrefix(stderr, "hep: ") {
+			t.Errorf("hep %s = %d, %q, %q", line, code, stdout, stderr)
+		}
+	}
+
+	// With a credential too, nothing is sent.
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("an old form reached Brain") })
+	brainExecute(t, env, "", exit.Usage, "scope", "tree")
+	brainExecute(t, env, "", exit.Usage, "proposals", "show", id)
+}

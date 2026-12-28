@@ -90,7 +90,7 @@ func TestTodoCommands(t *testing.T) {
 		{
 			name: "ready", method: http.MethodGet,
 			args: []string{
-				"ready", "--board", "TODO-9", "--labels", "backend,urgent", "--skills", "go",
+				"list", "--ready", "--board", "TODO-9", "--labels", "backend,urgent", "--skills", "go",
 				"--assignee", "any", "--limit", "3", "--after", "6",
 			},
 			target:   "/v1/ready?after=6&assignee=any&board=TODO-9&labels=backend%2Curgent&limit=3&skills=go",
@@ -298,11 +298,19 @@ func TestTodoCommands(t *testing.T) {
 		},
 		{
 			name: "search a board", method: http.MethodGet, target: "/v1/items?board=TODO-10&query=Fix+it",
-			args: []string{"search", "Fix it", "--board", "TODO-10"}, response: `{"items":[` + lean + `]}`,
+			args: []string{"list", "Fix it", "--board", "TODO-10"}, response: `{"items":[` + lean + `]}`,
 		},
 		{
 			name: "search for boards", method: http.MethodGet, target: "/v1/items?kind=board",
-			args: []string{"search", "--kind", "board"}, response: `{"items":[` + lean + `]}`,
+			args: []string{"list", "--kind", "board"}, response: `{"items":[` + lean + `]}`,
+		},
+		{
+			name: "search every kind", method: http.MethodGet, target: "/v1/items?assignee=any",
+			args: []string{"list", "", "--assignee", "any"}, response: `{"items":[` + lean + `]}`,
+		},
+		{
+			name: "search tasks by status", method: http.MethodGet, target: "/v1/items?kind=task&status=closed",
+			args: []string{"list", "--kind", "task", "--status", "closed"}, response: `{"items":[` + lean + `]}`,
 		},
 		{
 			name: "unlink", method: http.MethodDelete, target: "/v1/links?from=TODO-1&to=TODO-2&type=blocks",
@@ -414,7 +422,7 @@ func TestTodoCommands(t *testing.T) {
 		},
 		{
 			name: "ready under a plan", method: http.MethodGet, target: "/v1/ready?under=TODO-9",
-			args: []string{"ready", "--plan", "TODO-9"}, response: `{"items":[` + lean + `]}`,
+			args: []string{"list", "--ready", "--plan", "TODO-9"}, response: `{"items":[` + lean + `]}`,
 		},
 		{
 			name: "done claims next under a plan", method: http.MethodPost, target: "/v1/claims/TODO-1/complete",
@@ -476,11 +484,11 @@ func TestTodoCommands(t *testing.T) {
 		},
 		{
 			name: "search", method: http.MethodGet, target: "/v1/items?after=8&labels=backend&query=Fix+it",
-			args: []string{"search", "Fix it", "--labels", "backend", "--after", "8"}, response: `{"items":[` + lean + `]}`,
+			args: []string{"list", "Fix it", "--labels", "backend", "--after", "8"}, response: `{"items":[` + lean + `]}`,
 		},
 		{
 			name: "search by kind and status", method: http.MethodGet, target: "/v1/items?kind=decision&status=Needs+info",
-			args: []string{"search", "--kind", "decision", "--status", "Needs info"}, response: `{"items":[` + lean + `]}`,
+			args: []string{"list", "--kind", "decision", "--status", "Needs info"}, response: `{"items":[` + lean + `]}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -784,7 +792,7 @@ func TestTodoTakesNoProject(t *testing.T) {
 	t.Parallel()
 
 	for _, args := range [][]string{
-		{"claim"}, {"ready"}, {"list"}, {"search"}, {"done", "TODO-1", "--lease", "12", "--next"}, {"update", "TODO-1"},
+		{"claim"}, {"list"}, {"list", "--ready"}, {"done", "TODO-1", "--lease", "12", "--next"}, {"update", "TODO-1"},
 	} {
 		_, stderr, code := runTodo(t, "", func(_ *http.Request) (*http.Response, error) {
 			t.Error("an unknown flag sent a request")
@@ -800,7 +808,7 @@ func TestTodoTakesNoProject(t *testing.T) {
 		t.Error("an unknown kind sent a request")
 
 		return todoTestResponse(http.StatusOK, `{}`), nil
-	}, "todo", "search", "--kind", "project")
+	}, "todo", "list", "--kind", "project")
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--kind must be board") {
 		t.Errorf("exit=%d, stderr=%q", code, stderr)
 	}
@@ -871,7 +879,19 @@ func TestTodoInvalidUsageDoesNotSendRequests(t *testing.T) {
 		{"list", "--closed-since", "private-marker"},
 		{"list", "--open", "--closed-since", "2026-12-20T00:00:00Z"},
 		{"list", "--after", "-1"},
-		{"search", "--kind", "private-marker"},
+		{"list", "words", "--kind", "private-marker"},
+		// A flag the answer asked for doesn't take is refused, not left out.
+		{"list", "words", "--mine"},
+		{"list", "words", "--open"},
+		{"list", "--status", "open", "--closed-since", "2026-12-20T00:00:00Z"},
+		{"list", "--kind", "board", "--with", "refs"},
+		{"list", "words", "--limit", "5"},
+		{"list", "--limit", "5"},
+		{"list", "--ready", "--limit", "51"},
+		{"list", "--ready", "words"},
+		{"list", "--ready", "--status", "open"},
+		{"list", "--ready", "--kind", "task"},
+		{"list", "--ready", "--mine"},
 		{"answer", "private-marker"},
 	} {
 		stdout, stderr, code := runTodo(t, "not JSON", func(_ *http.Request) (*http.Response, error) {

@@ -198,7 +198,7 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 
 		if len(path) == 2 && path[0] == "todo" {
 			switch path[1] {
-			case "ask", "claim", "create", "search", "show", "update":
+			case "ask", "claim", "create", "list", "show", "update":
 				// Fill the allowed slot before adding the stray argument.
 				args = append(args, "TODO-1")
 			case "wait":
@@ -222,12 +222,12 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 
 		if len(path) > 1 && path[0] == "brain" {
 			slots := map[string]int{
-				"ls": 1, "cat": 1, "edit": 1, "write": 1, "show": 1, "scope show": 1,
+				"ls": 1, "edit": 1, "write": 1, "show": 1, "scopes": 1, "waiting": 1,
 				"recall": 1, "search": 1, "related": 1, "promote": 1, "retire": 1, "restore": 1, "confirm": 1,
 				"api":                     2,
 				"render-credential issue": 1, "render-credential revoke": 2,
 				"import obsidian": 1, "import repo": 1, "import adr": 1,
-				"proposals show": 1, "proposals comment": 1, "proposals withdraw": 1,
+				"proposals comment": 1, "proposals withdraw": 1,
 			}[strings.Join(path[1:], " ")]
 			for range slots {
 				args = append(args, "x")
@@ -252,8 +252,7 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 
 		if len(path) == 2 && path[0] == "publish" {
 			slots := map[string]int{
-				"push": 2, "access": 1, "history": 1, "get": 1, "fetch": 1, "restore": 1, "unpublish": 1, "search": 1,
-				"open": 1,
+				"push": 2, "access": 1, "history": 1, "ls": 1, "fetch": 1, "restore": 1, "unpublish": 1,
 			}[path[1]]
 			for range slots {
 				args = append(args, "x")

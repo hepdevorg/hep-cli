@@ -23,13 +23,22 @@ hep publish access q3-report                       # Access, Viewers, Creator an
 hep publish access q3-report --access restricted --viewer ann@example.com   # replaces Access and every Viewer
 hep publish ls --state all --tag finance           # slug, current revision, state, Access, address
 hep publish history q3-report                      # every revision, newest first
-hep publish get q3-report@2/css/site.css > site.css   # one file of a revision (current without @N)
 hep publish fetch q3-report --revision 2           # q3-report-r2.zip; --output PATH, never overwritten
+hep publish fetch q3-report@2/css/site.css > site.css   # one file of a revision (current without @N)
 hep publish restore q3-report --revision 2         # republish revision 2 as the next revision
 hep publish unpublish q3-report                    # its addresses answer 404 until published or restored
-hep publish search "revenue" --tag finance
-hep publish open q3-report                         # the Document's https address in the browser
+hep publish ls "revenue" --tag finance             # search: slug, title, address
 ```
+
+`hep publish ls WORDS` searches the published Documents instead of listing them, so it takes no
+`--state`, and with several `--tag` each must match; without words the last `--tag` counts. With `--json` a
+search prints items with `slug`, `title`, `description`, `tags`, `current_revision`, `published_at`,
+`url`, `preview_url` and `access`, and the list prints `document` and `revision` pairs. `hep publish push`
+and `hep publish ls` print each Document's address, to open in a browser (`--state all` lists unpublished
+ones too).
+
+`hep publish fetch SLUG/PATH` writes that file's bytes to stdout, also with `--json`; `--output` saves
+them to a new file instead. `SLUG@N` and `--revision N` say the same thing: give one of them.
 
 Each revision carries its own title, description and tags: `push` keeps the current
 revision's for any of `--title`, `--description` and `--tag` left out.

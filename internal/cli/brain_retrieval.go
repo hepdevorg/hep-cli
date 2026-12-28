@@ -18,16 +18,13 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-func (c *brainCommands) retrieve(name, short string) *cobra.Command {
+func (c *brainCommands) recall() *cobra.Command {
 	var input brainclient.ContextRequest
 
-	cmd := &cobra.Command{Use: name, Short: short, Args: noArgs}
-	if name == "recall" {
-		cmd.Use, cmd.Args = "recall [query]", brainArgs(0, 1)
-	} else {
-		cmd.Flags().StringVar(&input.Query, "query", "", "Include memory relevant to this query")
+	cmd := &cobra.Command{
+		Use: "recall [query]", Short: "Recall the Brain memory that applies, or what is relevant to a query",
+		Args: brainArgs(0, 1),
 	}
-
 	brainContextFlags(cmd, &input)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
