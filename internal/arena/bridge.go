@@ -79,6 +79,8 @@ type Bridge struct {
 	// Renew extends the session's access as its person. It returns
 	// ErrAccessEnded when they no longer have any.
 	Renew func(context.Context, Session) error
+	// Change gives the agent another name or picture as its person.
+	Change func(context.Context, Session, json.RawMessage) (json.RawMessage, error)
 
 	out   io.Writer
 	files string
@@ -636,6 +638,8 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 		return b.publish(ctx, c.Args)
 	case "document":
 		return b.document(ctx, c.Args)
+	case "identity":
+		return b.Change(ctx, b.Session, c.Args)
 	}
 
 	op, known := operations[c.Op]

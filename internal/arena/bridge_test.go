@@ -3,6 +3,7 @@ package arena_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -83,8 +84,9 @@ func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *r
 	lines, out := io.Pipe()
 	r.in = commands
 
+	client := arena.Client{Origin: server.URL, HTTP: server.Client()}
 	bridge := arena.Bridge{
-		Client: arena.Client{Origin: server.URL, HTTP: server.Client()},
+		Client: client,
 		Session: arena.Session{
 			MachineKey: "machine",
 			AgentID:    "agent",
@@ -94,6 +96,9 @@ func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *r
 		},
 		Host:     arena.Host{Harness: "omp"},
 		AskEvery: every,
+		Change: func(ctx context.Context, session arena.Session, identity json.RawMessage) (json.RawMessage, error) {
+			return client.Change(ctx, "person", session, identity)
+		},
 		Renew: func(context.Context, arena.Session) error {
 			select {
 			case err := <-r.renewals:
@@ -739,6 +744,29 @@ func TestCommandsUseTheTokenArenaLastGave(t *testing.T) {
 		"result",
 	); got["id"] != "1" || got["ok"] != nil || got["error"] != "not granted" ||
 		got["code"] != "DENIED" {
+		t.Fatalf("answered %v", got)
+	}
+}
+
+// Arena only lets the person change an agent, so its own token would be refused.
+func TestAnAgentIsRenamedAsItsPerson(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, map[string]answer{
+		"/api/hep/sessions/agent": {http.StatusConflict, `{"error":"Bo is taken","code":"NAME_TAKEN"}`},
+	})
+	r.online()
+	r.command(line{"id": "1", "op": "identity", "args": line{"name": "bo"}})
+
+	if got := <-r.calls; got != (call{http.MethodPatch, "/api/hep/sessions/agent", "Bearer person"}) {
+		t.Fatalf("called %v", got)
+	}
+
+	if got := string(<-r.bodies); got != `{"name":"bo"}` {
+		t.Fatalf("sent %s", got)
+	}
+
+	if got := r.event("result"); got["code"] != "NAME_TAKEN" || got["error"] != "Bo is taken" {
 		t.Fatalf("answered %v", got)
 	}
 }

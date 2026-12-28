@@ -98,6 +98,15 @@ func (c Client) Renew(ctx context.Context, accessToken string, session Session) 
 	return err
 }
 
+// Change gives the agent another name or picture as the person accessToken belongs to.
+func (c Client) Change(
+	ctx context.Context, accessToken string, session Session, identity json.RawMessage,
+) (json.RawMessage, error) {
+	return c.do(
+		ctx, http.MethodPatch, "/api/hep/sessions/"+url.PathEscape(session.AgentID), accessToken, "", identity,
+	)
+}
+
 // Leave revokes the session's credentials and shows its agent as gone.
 func (c Client) Leave(ctx context.Context, session Session) error {
 	_, err := c.do(
