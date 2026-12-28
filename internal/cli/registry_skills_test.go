@@ -165,6 +165,155 @@ func TestSkillsPicker(t *testing.T) {
 	f.skillAt(sharedSkill, newerCommit)
 }
 
+// TestSkillsPickerConflicts: the list takes both kinds in one run, so what goes
+// out must not hide a conflict of the other kind: it is refused before anything
+// is removed.
+func TestSkillsPickerConflicts(t *testing.T) {
+	t.Parallel()
+
+	const agentFile = ".claude/agents/reviewer.md"
+
+	// One name in both kinds: the subagent goes out, the skill's place is taken.
+	f, fake := moreSkillsFixture(t)
+	rows := skillRow("reviewer", "acme/skills", lintCommit, `"state":"approved"`)
+	fake.moreSkills.Store(&rows)
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "reviewer", "--harness", "claude-code")
+	f.write(".agents/skills/reviewer/SKILL.md", "mine")
+
+	// pdf and reviewer, the skills, then greeter, two planners and reviewer.
+	s := f.openTTY()
+	done := s.start(f, "skills")
+	s.expect("Skills and subagents your workspace approved")
+	s.keys(keyDown + " " + strings.Repeat(keyDown, 4) + " " + keyEnter)
+	s.expect("Add reviewer to:")
+	s.keys(keyEnter)
+	s.expect("nothing was changed")
+
+	if code := s.exit(
+		done,
+	); code != int(exit.Conflict) || !f.exists(agentFile) ||
+		f.read(".agents/skills/reviewer/SKILL.md") != "mine" {
+		t.Errorf("one name in both kinds = %d\n%s", code, s.seen)
+	}
+
+	// A skill goes out, and the subagent's file is somebody else's.
+	f, _ = newRegistryFixture(t)
+	f.login()
+	f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "claude-code")
+	f.write(agentFile, "mine")
+
+	s = f.openTTY()
+	done = s.start(f, "skills")
+	s.expect("Skills and subagents your workspace approved")
+	s.keys(" " + strings.Repeat(keyDown, 4) + " " + keyEnter)
+	s.expect("Add reviewer to:")
+	s.keys(keyEnter)
+	s.expect("nothing was changed")
+
+	if code := s.exit(
+		done,
+	); code != int(exit.Conflict) || !f.exists(".claude/skills/pdf/SKILL.md") ||
+		f.read(agentFile) != "mine" {
+		t.Errorf("a skill out, a subagent in conflict = %d\n%s", code, s.seen)
+	}
+}
+
+// TestSkillsPickerRequiredSkill: a skill and a subagent that requires one of that
+// name, picked together. From one repository they share it, as when each is added
+// on its own; from two they are refused before anything changes.
+func TestSkillsPickerRequiredSkill(t *testing.T) {
+	t.Parallel()
+
+	const shared, inClaude = ".agents/skills/fixture-greeter", ".claude/skills/fixture-greeter"
+
+	pick := func(repo string) (*fixture, *screen, <-chan int) {
+		f, fake := moreSkillsFixture(t)
+		rows := skillRow("fixture-greeter", repo, skillCommit, `"state":"approved"`)
+		fake.moreSkills.Store(&rows)
+		f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "claude-code,copilot")
+
+		// fixture-greeter and pdf, the skills, then greeter.
+		s := f.openTTY()
+		done := s.start(f, "skills")
+		s.expect("Skills and subagents your workspace approved")
+		s.keys(" " + keyDown + keyDown + " " + keyEnter)
+		s.expect("Add fixture-greeter to:")
+		s.keys(keyEnter)
+		s.expect("Add greeter to:")
+		s.keys(keyEnter)
+
+		return f, s, done
+	}
+
+	f, s, done := pick("acme/skills")
+	s.expect("Continue?")
+	s.keys("y")
+
+	if code := s.exit(done); code != 0 {
+		t.Fatalf("one repository = %d\n%s", code, s.seen)
+	}
+
+	f.noTerminal()
+	f.tty = nil
+
+	if !registry.LinksTo(f.path(inClaude), f.path(shared)) ||
+		f.read(shared+"/SKILL.md") != "fixture-greeter at "+skillCommit+"\n" ||
+		f.toolsWith("fixture-greeter") != "claude-code copilot" || f.toolsWith("greeter") != "claude-code copilot" {
+		t.Errorf("installed %+v", f.registryPackages())
+	}
+
+	f.mustRun("", "skills", "remove", "--yes", "--subagent", "greeter")
+
+	if f.read(shared+"/SKILL.md") != "fixture-greeter at "+skillCommit+"\n" {
+		t.Error("the skill went with the subagent")
+	}
+
+	f.mustRun("", "skills", "remove", "--yes", "fixture-greeter", "pdf")
+
+	if f.exists(shared) || registry.Exists(f.path(inClaude)) || len(f.registryPackages()) != 0 {
+		t.Errorf("left %+v", f.registryPackages())
+	}
+
+	f, s, done = pick("other/skills")
+	s.expect("this run installs the one from github.com/other/skills")
+
+	if code := s.exit(done); code != int(exit.Conflict) || f.exists(shared) || f.exists(".claude/agents/greeter.md") {
+		t.Errorf("two repositories = %d\n%s", code, s.seen)
+	}
+}
+
+// TestSkillsPickerSkillsFirst: skills are installed before a subagent is updated:
+// the new version may bring one of them along, which the skills CLI would then
+// write over.
+func TestSkillsPickerSkillsFirst(t *testing.T) {
+	t.Parallel()
+
+	f, fake := moreSkillsFixture(t)
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "reviewer", "--harness", "copilot")
+
+	newer := newerCommit
+	fake.reviewer.Store(&newer)
+
+	before := len(f.toolRuns())
+	s := f.openTTY()
+	done := s.start(f, "skills")
+	s.expect("Skills and subagents your workspace approved")
+	s.keys(" " + keyEnter)
+	s.expect("Add lint to:")
+	s.keys(keyEnter)
+	s.expect("Continue?")
+	s.keys("y")
+
+	if code := s.exit(done); code != 0 {
+		t.Fatalf("hep skills = %d\n%s", code, s.seen)
+	}
+
+	if runs := f.toolRuns()[before:]; len(runs) != 2 || !strings.HasPrefix(runs[0], "skills add ") ||
+		!strings.HasPrefix(runs[1], "agnthub add ") {
+		t.Errorf("ran %q", runs)
+	}
+}
+
 // TestSkillsPickerCancelled: a no, or q in the list, changes nothing.
 func TestSkillsPickerCancelled(t *testing.T) {
 	t.Parallel()

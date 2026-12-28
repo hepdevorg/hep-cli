@@ -141,6 +141,9 @@ pinned tools and changes nothing else. Without a terminal it prints the list.
 | `hep skills update [NAME...] [--yes] [--dry-run]`, or `--subagent NAME` instead of `NAME...` | Bring the named ones to the newest approved version in each tool that has them. Without a name, every installed skill; with `--subagent all`, every installed subagent |
 | `hep skills remove NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, or `--subagent NAME` instead of `NAME...` | Remove them from every tool hep installed them in, or only the named tools |
 
+A skill and a subagent that requires a skill of that name can go in one run of the list: from one repository
+they share it, and from two hep refuses (exit 4) before it changes anything.
+
 `--subagent` is repeatable. One command takes skills or subagents, not both. NAME is a name, or `owner/repo:name` (or `github.com/owner/repo:name`) where several sources have
 it; without the source that exits 2 and names them. One the Registry refused, or that waits for a
 review, says why and exits 6 or 7 as in the preview; one nobody approved exits 3. Adding twice

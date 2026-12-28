@@ -528,6 +528,8 @@ func (r *gatewayRun) planAgents(
 			conflicts = append(conflicts, found...)
 			a.requires = appendRequired(a.requires, requires)
 		}
+
+		conflicts = append(conflicts, a.requiredTwice(actions)...)
 	}
 
 	// Each harness's plan row repeats a dependency.
@@ -600,6 +602,10 @@ func (r *gatewayRun) planAgentRun(
 			Kind: registry.KindSkill, Name: registry.Printable(skill.Skill), Source: r.requiredRepo(skill.Source),
 			installs: skill.Decision == "install",
 		}
+		if needs.installs {
+			needs.paths = []string{skill.Path}
+		}
+
 		requires = append(requires, needs)
 
 		if needs.installs && registry.OwnSkills(needs.Source) {

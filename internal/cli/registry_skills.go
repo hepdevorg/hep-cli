@@ -1011,6 +1011,10 @@ func (s *artifactRun) browse(ctx context.Context) error {
 		change.picks = append(change.picks, picks...)
 	}
 
+	// Skills go first, also before an agent's update: an agent uses a skill that
+	// is there, but the skills CLI would write over one the agent just brought.
+	slices.SortStableFunc(change.picks, func(a, b artifactPick) int { return strings.Compare(b.Kind, a.Kind) })
+
 	if len(removed) > 0 {
 		change.remove = func(p gateway.Package) bool {
 			return slices.ContainsFunc(removed, func(e registry.Entry) bool { return s.isEntry(p, e) })
@@ -1353,8 +1357,8 @@ type artifactChange struct {
 }
 
 // plan plans agnthub's configuration and what installs where, and refuses what
-// hep cannot prove it owns. An entry of a name the change first removes is
-// checked once that is gone (removed).
+// hep cannot prove it owns. An entry of a kind and name the change first removes
+// is checked once that is gone (removed).
 func (s *artifactRun) plan(ctx context.Context, change artifactChange, removed bool) (
 	*gateway.InstallPlan, []registryAction, error,
 ) {
@@ -1382,7 +1386,7 @@ func (s *artifactRun) plan(ctx context.Context, change artifactChange, removed b
 	if change.remove != nil && !removed {
 		checked = slices.DeleteFunc(slices.Clone(actions), func(a registryAction) bool {
 			return slices.ContainsFunc(packages, func(p gateway.Package) bool {
-				return change.remove(p) && strings.EqualFold(p.Name, a.Name)
+				return change.remove(p) && p.Kind == a.Kind && strings.EqualFold(p.Name, a.Name)
 			})
 		})
 	}
@@ -1422,9 +1426,9 @@ func (s *artifactRun) apply(ctx context.Context, change artifactChange) error {
 	}
 
 	// What an agent brings along is known before the question, and in a dry run:
-	// only agnthub's own plan tells. With removals, conflicts can go with them.
+	// only agnthub's own plan tells. Conflicts can go with an agent that goes.
 	if err = s.planRequired(ctx, actions); err != nil &&
-		(change.remove == nil || exit.CodeOf(err) != exit.Conflict) {
+		(exit.CodeOf(err) != exit.Conflict || !slices.ContainsFunc(removals, registryRemoval.agent)) {
 		return err
 	}
 
