@@ -416,6 +416,29 @@ func TestBrainInitHostileNames(t *testing.T) {
 	}
 }
 
+// TestBrainInitNamesTheWorkspace: when the login could not name the
+// workspace, the question asks Accounts for the name, and shows the ID when
+// Accounts still does not answer.
+func TestBrainInitNamesTheWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := newBrainSetup(t, "todo")
+	refused := "rate_limited"
+	f.accounts.refusal.Store(&refused)
+	f.login()
+
+	f.terminal = true
+
+	for _, want := range []string{acmeWorkspace, "Acme QA"} {
+		_, stderr, code := f.run("q\n", "brain", "init")
+		if code != 0 || !strings.Contains(stderr, "? (workspace "+want+", qa)") {
+			t.Errorf("exit %d, want the workspace as %s:\n%s", code, want, stderr)
+		}
+
+		f.accounts.refusal.Store(nil)
+	}
+}
+
 // TestBrainInitNumberedPrompt: without a terminal to draw on, one number
 // chooses, and Enter only a ticked project.
 func TestBrainInitNumberedPrompt(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/config"
+	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
@@ -104,8 +105,7 @@ func TestLoginDeviceGrant(t *testing.T) {
 	if code != 0 || sonic.Unmarshal([]byte(stdout), &report) != nil || report.Subject != issuerSubject ||
 		report.Workspace != issuerWorkspace || report.Storage != "keyring" || report.Replaced ||
 		len(report.Products) != len(hepAudiences) || strings.Contains(stdout, `"granted"`) ||
-		report.Products[7].ID != "chat" || report.Products[8].ID != "brain" ||
-		strings.Contains(stdout, "rt-") {
+		report.Products[7].ID != "brain" || strings.Contains(stdout, "rt-") {
 		t.Fatalf("login --json = %d, %q", code, stdout)
 	}
 }
@@ -507,6 +507,43 @@ func TestLogoutRevokes(t *testing.T) {
 	if stdout = f.mustRun("", "logout"); !strings.Contains(stdout, "hep was not signed in") {
 		t.Fatalf("second logout = %q", stdout)
 	}
+}
+
+// TestLogoutDeletesTheChatTokenOfAnOlderHep: hep has no Chat commands, but
+// logout still deletes the Chat token an older hep cached with the sign-in.
+func TestLogoutDeletesTheChatTokenOfAnOlderHep(t *testing.T) {
+	t.Parallel()
+
+	const cached = `{"token":"fixture-chat-token"}`
+
+	t.Run("keyring", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixture(t)
+		f.login()
+		f.ring.secrets[credentials.Service+"/session-qa.hep.dev-chat"] = cached
+		f.mustRun("", "logout")
+
+		if f.cachedToken("chat") != "" {
+			t.Error("logout left the cached Chat token in the credential store")
+		}
+	})
+
+	t.Run("file", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFixture(t)
+		f.keyringDown = true
+		f.login()
+
+		file := ".local/state/hep/session/credentials/session-qa.hep.dev-chat.secret"
+		f.writeMode(file, cached, 0o600)
+		f.mustRun("", "logout")
+
+		if _, err := os.Lstat(f.path(file)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("logout left the cached Chat token's file: %v", err)
+		}
+	})
 }
 
 // hepmServer is a fake hepm data plane that accepts hep's hepm-data tokens

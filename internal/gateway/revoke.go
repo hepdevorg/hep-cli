@@ -192,7 +192,7 @@ func (s *Service) revokePending(ctx context.Context, profile Profile, active str
 			continue
 		}
 
-		if err = s.revoke(ctx, profile, profile.deviceClient(), entry.Token); err != nil {
+		if err = s.revoke(ctx, profile, HepClient, entry.Token); err != nil {
 			left, errs = append(left, entry), append(errs, err)
 		}
 	}

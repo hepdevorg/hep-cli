@@ -160,8 +160,6 @@ type fixture struct {
 	// is the fake serving it.
 	accountsURL string
 	accounts    *fakeAccounts
-	// chatURL replaces hepos Chat's API origin when set.
-	chatURL string
 	// brainURL replaces hepos Brain's API origin when set.
 	brainURL string
 	// overviewLimit replaces how long each `hep overview` section may take.
@@ -496,10 +494,6 @@ func (f *fixture) run(stdin string, args ...string) (stdout, stderr string, code
 
 	if f.overviewLimit != 0 {
 		env.Overview = &cli.OverviewHooks{Limit: f.overviewLimit}
-	}
-
-	if f.chatURL != "" {
-		env.Chat = &cli.ChatHooks{APIURL: f.chatURL, HTTP: f.gateway.Client()}
 	}
 
 	if f.plugins == nil {

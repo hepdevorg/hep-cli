@@ -12,15 +12,11 @@ import (
 
 // Workflow is one Workflow of the Workspace.
 type Workflow struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	Slug        string  `json:"slug"`
-	OwnerUserID string  `json:"owner_user_id"`
-	Credential  *string `json:"credential"`
-	// CredentialWarning is credential_not_allowed while the policy no longer
-	// allows the chosen credential.
-	CredentialWarning *string `json:"credential_warning"`
-	State             string  `json:"state"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Slug        string `json:"slug"`
+	OwnerUserID string `json:"owner_user_id"`
+	State       string `json:"state"`
 	// PausedReason is why a paused Workflow is paused: member or
 	// consecutive_failures (auto-pause); PausedAt and PausedBy record when
 	// and, for a Member, who.
@@ -35,9 +31,12 @@ type Workflow struct {
 	ActiveVersionID     *string      `json:"active_version_id"`
 	ActiveVersionNumber *int         `json:"active_version_number"`
 	AutoRollback        AutoRollback `json:"auto_rollback"`
-	CreatedBy           string       `json:"created_by_user_id"`
-	CreatedAt           time.Time    `json:"created_at"`
-	UpdatedAt           time.Time    `json:"updated_at"`
+	// TokenBudgets is nil when the server does not have token budgets yet,
+	// which is not the same as a Workflow without limits.
+	TokenBudgets *TokenBudgets `json:"token_budgets,omitempty"`
+	CreatedBy    string        `json:"created_by_user_id"`
+	CreatedAt    time.Time     `json:"created_at"`
+	UpdatedAt    time.Time     `json:"updated_at"`
 }
 
 // ListedWorkflow is a Workflow of the list with its Activity.
@@ -71,6 +70,15 @@ type RunRef struct {
 type AutoRollback struct {
 	Enabled bool `json:"enabled"`
 	After   int  `json:"after,omitempty"`
+}
+
+// TokenBudgets are a Workflow's model token budgets (nil: no limit), each
+// counting input and output tokens: per Run, and per UTC day across the
+// Workflow's Runs. A Run, or its next model step, is refused with
+// budget_exceeded once one is spent.
+type TokenBudgets struct {
+	PerRun *int64 `json:"per_run"`
+	PerDay *int64 `json:"per_day"`
 }
 
 // ValidationProblem is one finding of Draft validation.
@@ -168,11 +176,27 @@ func (c *Client) GetWorkflow(ctx context.Context, id string) (Workflow, error) {
 	return v, err
 }
 
-// WorkflowUpdate renames, pauses or resumes a Workflow; nil leaves a field.
+// WorkflowUpdate renames, pauses or resumes a Workflow, or changes its token
+// budgets; nil leaves a field.
 type WorkflowUpdate struct {
 	Name  *string `json:"name,omitempty"`
 	State *string `json:"state,omitempty"`
+	// TokenBudgets changes the budgets it names; name at least one.
+	TokenBudgets *TokenBudgetsUpdate `json:"token_budgets,omitempty"`
 }
+
+// TokenBudgetsUpdate changes a Workflow's token budgets; nil leaves one as it
+// is, and a Budget without Tokens removes its limit.
+type TokenBudgetsUpdate struct {
+	PerRun *Budget `json:"per_run,omitempty"`
+	PerDay *Budget `json:"per_day,omitempty"`
+}
+
+// Budget is a token budget to set; nil Tokens is no limit.
+type Budget struct{ Tokens *int64 }
+
+// MarshalJSON is the tokens, or null.
+func (b Budget) MarshalJSON() ([]byte, error) { return sonic.ConfigStd.Marshal(b.Tokens) }
 
 // UpdateWorkflow applies u (updateWorkflow).
 func (c *Client) UpdateWorkflow(ctx context.Context, id string, u WorkflowUpdate) (Workflow, error) {

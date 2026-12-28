@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +46,18 @@ type fakeFlows struct {
 	paused atomic.Bool
 	// listFails makes listing triggers fail.
 	listFails atomic.Bool
+	// budgets are the workflow's token budgets; nil is a server from before them.
+	budgets atomic.Pointer[map[string]*int64]
+	// patches counts the workflow updates sent.
+	patches atomic.Int64
+	// refuse is the 422 code that starting a run answers; empty starts it.
+	refuse atomic.Pointer[string]
+	// reused makes starting a run answer the finished one of a dedupe key.
+	reused atomic.Bool
+	// slug names the workflow; nil is triage-inbox.
+	slug atomic.Pointer[string]
+	// budgetSpent makes a failing run fail with budget_exceeded.
+	budgetSpent atomic.Bool
 	// auths are the Authorization headers seen; secrets the values set.
 	auths   *xsync.Map[string, struct{}]
 	secrets *xsync.Map[string, string]
@@ -129,11 +142,20 @@ func flowsJSON(t *testing.T, w http.ResponseWriter, value any) {
 const flowsBase = "/v1/workflows/" + flowsWorkflowID
 
 func (fake *fakeFlows) workflow() map[string]any {
-	return map[string]any{
+	workflow := map[string]any{
 		"id": flowsWorkflowID, "name": "Triage inbox", "slug": "triage-inbox", "owner_user_id": issuerSubject,
 		"state": "active", "active_version_number": 4, "auto_rollback": map[string]any{"enabled": true, "after": 3},
 		"created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z",
 	}
+	if slug := fake.slug.Load(); slug != nil {
+		workflow["slug"] = *slug
+	}
+
+	if budgets := fake.budgets.Load(); budgets != nil {
+		workflow["token_budgets"] = *budgets
+	}
+
+	return workflow
 }
 
 // schedule is the trigger weekdayMorning, on or paused.
@@ -190,6 +212,13 @@ func (fake *fakeFlows) run(status string, steps int) map[string]any {
 
 	if status == "failed" {
 		run["error"] = map[string]any{"code": "step_failed", "title": "A step failed"}
+
+		if fake.budgetSpent.Load() {
+			run["error"] = map[string]any{
+				"code":  "budget_exceeded",
+				"title": "budget_exceeded: This workflow's daily token budget is spent: 1,002 of 1,000 tokens today (UTC).",
+			}
+		}
 	}
 
 	run["steps"] = journal
@@ -206,6 +235,8 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		OverrideReason *string `json:"override_reason"`
 		IfRevision     int64   `json:"if_revision"`
 		Version        int64   `json:"version"`
+		// TokenBudgets holds only the members the request names.
+		TokenBudgets map[string]*int64 `json:"token_budgets"`
 	}
 
 	if raw, err := io.ReadAll(r.Body); err != nil || (len(raw) != 0 && sonic.Unmarshal(raw, &body) != nil) {
@@ -224,6 +255,19 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 
 		flowsJSON(t, w, map[string]any{"items": []any{fake.workflow()}})
 	case "GET " + flowsBase:
+		flowsJSON(t, w, fake.workflow())
+	case "PATCH " + flowsBase:
+		fake.patches.Add(1)
+
+		if len(body.TokenBudgets) == 0 {
+			flowsProblem(t, w, http.StatusBadRequest, "invalid_request", "")
+
+			return
+		}
+
+		budgets := maps.Clone(*fake.budgets.Load())
+		maps.Copy(budgets, body.TokenBudgets)
+		fake.budgets.Store(&budgets)
 		flowsJSON(t, w, fake.workflow())
 	case "GET /v1/runs":
 		flowsJSON(t, w, map[string]any{"items": []any{}})
@@ -314,7 +358,19 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		flowsJSON(t, w, map[string]any{
 			"kind": "promote", "from_version": 4, "to_version": 6, "auto_rollback": map[string]any{"after": 3},
 		})
-	case "POST " + flowsBase + "/test-runs":
+	case "POST " + flowsBase + "/test-runs", "POST " + flowsBase + "/runs":
+		if code := fake.refuse.Load(); code != nil {
+			flowsProblem(t, w, http.StatusUnprocessableEntity, *code, "")
+
+			return
+		}
+
+		if fake.reused.Load() {
+			flowsJSON(t, w, fake.run("failed", 1))
+
+			return
+		}
+
 		fake.reads.Store(0)
 		flowsJSON(t, w, fake.run("queued", 0))
 	case "GET /v1/runs/run_8x2mqa":
@@ -334,6 +390,28 @@ func (fake *fakeFlows) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			"duration_ms": 100, "started_at": "2026-11-29T09:00:07.300Z", "finished_at": "2026-11-29T09:00:07.400Z",
 			"error": map[string]any{"type": "mcp", "title": "Tool call failed", "detail": "rate limited"},
 		}}
+		flowsJSON(t, w, run)
+	case "GET /v1/runs/run_models":
+		run := fake.run("succeeded", 0)
+		steps := []map[string]any{}
+
+		for i, usage := range []map[string]any{
+			{"credential_source": "workspace"},
+			{"credential_source": "platform"},
+			{"credential_source": "user"},
+			{"credential_source": "partner_pool"},
+			{"credential_source": nil},
+			{"credential": "credits"},
+		} {
+			usage["model"], usage["input_tokens"], usage["output_tokens"] = "hep/auto", 10, 5
+			steps = append(steps, map[string]any{
+				"seq": i + 1, "path": "/do/" + itoa(i), "attempt": 1, "task": "classify", "kind": "llm",
+				"status": "succeeded", "duration_ms": 800, "started_at": "2026-11-29T09:00:00Z",
+				"finished_at": "2026-11-29T09:00:01Z", "model_usage": usage,
+			})
+		}
+
+		run["steps"] = steps
 		flowsJSON(t, w, run)
 	case "GET /v1/runs/run_t7k2p9":
 		if fake.reads.Add(1) == 1 {

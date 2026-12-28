@@ -107,10 +107,6 @@ func (f flowsCommands) list() *cobra.Command {
 					next = "on webhook"
 				}
 
-				if row.CredentialWarning != nil {
-					note = "! " + strings.ReplaceAll(*row.CredentialWarning, "_", " ")
-				}
-
 				fmt.Fprintf(
 					table,
 					"%s\t%s\t%s\t%s\t%s\t%s\n",
@@ -153,15 +149,8 @@ func (f flowsCommands) get() *cobra.Command {
 			r.print("Paused: %s\n", strings.ReplaceAll(*w.PausedReason, "_", " "))
 		}
 
-		credential := "none"
-		if w.Credential != nil {
-			credential = terminalText(*w.Credential)
-		}
-
-		r.print("Credential: %s\n", credential)
-
-		if w.CredentialWarning != nil {
-			r.print("! %s\n", strings.ReplaceAll(*w.CredentialWarning, "_", " "))
+		if w.TokenBudgets != nil {
+			r.print("Token budgets: %s\n", budgetsText(w.TokenBudgets))
 		}
 
 		if w.AutoRollback.Enabled {

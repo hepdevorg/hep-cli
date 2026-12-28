@@ -14,7 +14,6 @@
 | [hep todo](commands/todo.md) | The Todo queue. |
 | [hepos Approvals](commands/approvals.md) | Visual change approvals. |
 | [hep flows](commands/flows.md) | Workflows. |
-| [hepos Chat](commands/chat.md) | Channels, the omp Chat extension and device enrollment. [hep chat](commands/chat.md#hep-chat), [Join QA Chat](commands/chat.md#join-qa-chat) |
 | [hepos Arena](commands/arena.md) (alpha) | Bring your agents into chat rooms. |
 | [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What to read](commands/history.md#what-to-read-historyyaml), [Profiles](commands/history.md#profiles), [Background process](commands/history.md#the-background-process), [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
@@ -54,7 +53,6 @@
 | `hep brain propose --stdin` | [Propose a change to mandatory guidance](commands/brain.md#propose-a-mandatory-change) with the evidence for it |
 | `hep brain give-evidence --stdin` | [Give evidence for a shared entry that waits](commands/brain.md#give-evidence-for-an-entry-that-waits) |
 | `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
-| `hep brain dream-policy`, `hep brain dream-history`, `hep brain dream-queue`, `hep brain dream-estimate`, `hep brain dream-run`, `hep brain dream-series`, `hep brain dream-defaults`, `hep brain dream-stop RUN`, `hep brain dream-review`, `hep brain dream-review-reason` | [Inspect or manage Brain dreaming](commands/brain.md#brain-dreaming), including [what waits and what a run would check](commands/brain.md#what-waits-and-what-a-run-would-check) and [runs on your own connection](commands/brain.md#runs-on-your-own-connection) |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project (asks which in a terminal) and render [Brain instructions](commands/brain.md#brain-instructions) in a Git checkout |
 | `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
 | `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions |
@@ -64,7 +62,6 @@
 | `hep brain activity [--involvement authored\|evaluated\|readable] [--since INSTANT\|DURATION] [--cursor CURSOR] [--limit N]` | [Read changes](commands/brain.md#brain-activity-and-revert-previews) to entries you are involved in or can read |
 | `hep brain revert-preview --session-id UUID` | [Inspect a possible revert](commands/brain.md#brain-activity-and-revert-previews) without applying it |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
-| `hep chat <command> [--workspace NAME\|ID] [--env]` | Read and post in hepos Chat, in the workspace of hep's sign-in unless `--workspace` names another; see [Chat commands](commands/chat.md#hep-chat) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
 | `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |

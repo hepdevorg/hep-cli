@@ -64,10 +64,6 @@ Ask a reviewer to approve a proposed change, with before-and-after captures tied
 
 Build and run repeatable workflows for your team. Run `hep flows ls` to see your workspace's workflows and their state. [Flows commands](docs/commands/flows.md#hep-flows)
 
-### hepos Chat
-
-Find conversations in your team's repository channels and read or reply from the terminal. Run `hep chat channels list` to see channels you can access. [Chat commands](docs/commands/chat.md#hep-chat)
-
 ### hepos Brain
 
 Keep shared decisions and instructions where your team and agents can find them. Use `hep workspaces use <name-or-id>` to select a workspace with hepos Brain enabled, then [select a Brain project for your Git checkout](docs/commands/brain.md#brain-instructions).
@@ -78,7 +74,11 @@ Share Markdown, HTML, or a folder of files as a document your team can open in a
 
 ## Other hepos products
 
-`hep workspaces list` can show these products when enabled. Neither has a dedicated `hep` command.
+`hep workspaces list` can show these products when enabled. None has a dedicated `hep` command.
+
+### hepos Chat
+
+Keeps your team's conversations in channels for its repositories and products.
 
 ### hepos Code Review
 

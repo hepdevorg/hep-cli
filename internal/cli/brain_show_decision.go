@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // brainDecisionView is the part of an entry's decision that `hep brain show`
@@ -156,11 +157,11 @@ func printBrainEvidence(out io.Writer, piece *brainEvidenceView) {
 		given = "given by an agent (" + terminalText(by.Harness) + ", " + terminalText(by.Model) + ")"
 	}
 
-	if at := dreamStarted(piece.GivenAt); at != "-" {
+	if at := brainLocalTime(piece.GivenAt); at != "" {
 		given += " on " + at
 	}
 
-	if at := dreamStarted(piece.At); at != "-" {
+	if at := brainLocalTime(piece.At); at != "" {
 		given += "; it says this happened on " + at
 	}
 
@@ -169,4 +170,15 @@ func printBrainEvidence(out io.Writer, piece *brainEvidenceView) {
 	}
 
 	fmt.Fprintln(out, "    "+given)
+}
+
+// brainLocalTime is the RFC3339 instant at in the reader's time zone, "" when
+// it is none.
+func brainLocalTime(at string) string {
+	instant, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return ""
+	}
+
+	return instant.Local().Format("2006-01-02 15:04")
 }
