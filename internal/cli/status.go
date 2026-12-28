@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/mod/semver"
 
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
@@ -168,7 +169,7 @@ func pluginStatus(ctx context.Context, env *Env, cmd *cobra.Command, envName str
 
 			// Status looks nothing up; an earlier install may have.
 			known := knownPlugin(run.env)
-			plugin.Want(known, known != "")
+			plugin.Want(known, semver.Compare(known, gateway.MinPlugin) >= 0)
 
 			status := plugin.Status()
 			if !status.Installed && models == nil {
