@@ -41,19 +41,20 @@ var (
 	errReplaced    = errors.New("this session joined again from another process, or was removed from Arena")
 )
 
-// operations is everything a harness may ask Arena for, besides attachments. The harness never sees
+// operations is everything a harness may ask Arena for, besides what reads or saves files. The harness never sees
 // the credentials, so it cannot call anything else.
 var operations = map[string]struct{ method, path string }{
-	"send":     {http.MethodPost, "/agent-api/message/send"},
-	"decide":   {http.MethodPost, "/agent-api/message/decide"},
-	"read":     {http.MethodGet, "/agent-api/message/read"},
-	"tasks":    {http.MethodGet, "/agent-api/task/list"},
-	"claim":    {http.MethodPost, "/agent-api/task/claim"},
-	"update":   {http.MethodPost, "/agent-api/task/update"},
-	"new-task": {http.MethodPost, "/agent-api/task/new"},
-	"react":    {http.MethodPost, "/agent-api/message/react"},
-	"themes":   {http.MethodGet, "/agent-api/themes"},
-	"theme":    {http.MethodPost, "/agent-api/themes"},
+	"send":      {http.MethodPost, "/agent-api/message/send"},
+	"decide":    {http.MethodPost, "/agent-api/message/decide"},
+	"read":      {http.MethodGet, "/agent-api/message/read"},
+	"tasks":     {http.MethodGet, "/agent-api/task/list"},
+	"claim":     {http.MethodPost, "/agent-api/task/claim"},
+	"update":    {http.MethodPost, "/agent-api/task/update"},
+	"new-task":  {http.MethodPost, "/agent-api/task/new"},
+	"react":     {http.MethodPost, "/agent-api/message/react"},
+	"themes":    {http.MethodGet, "/agent-api/themes"},
+	"theme":     {http.MethodPost, "/agent-api/themes"},
+	"documents": {http.MethodGet, "/agent-api/documents"},
 }
 
 // Bridge keeps one live harness session in a room. It speaks JSON lines to the
@@ -417,8 +418,13 @@ func (b *Bridge) perform(ctx context.Context, c command) event {
 }
 
 func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
-	if c.Op == "attachment" {
+	switch c.Op {
+	case "attachment":
 		return b.attachment(ctx, c.Args)
+	case "publish":
+		return b.publish(ctx, c.Args)
+	case "document":
+		return b.document(ctx, c.Args)
 	}
 
 	op, known := operations[c.Op]

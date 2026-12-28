@@ -36,6 +36,7 @@ type room struct {
 	t       *testing.T
 	conns   chan *websocket.Conn
 	calls   chan call
+	bodies  chan []byte
 	answers map[string]answer
 	events  chan line
 	in      *io.PipeWriter
@@ -50,6 +51,7 @@ func join(t *testing.T, answers map[string]answer) *room {
 
 	r := &room{
 		t: t, conns: make(chan *websocket.Conn, 4), calls: make(chan call, 16), answers: answers,
+		bodies: make(chan []byte, 16),
 		events: make(chan line, 16), done: make(chan error, 1), renewals: make(chan error, 1),
 	}
 	server := httptest.NewServer(r)
@@ -104,6 +106,13 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 
 		return
 	}
+
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		r.t.Error(err)
+	}
+
+	r.bodies <- body
 
 	r.calls <- call{request.Method, request.URL.Path, request.Header.Get("Authorization")}
 
