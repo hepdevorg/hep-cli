@@ -13,6 +13,21 @@ import (
 	"github.com/bytedance/sonic"
 )
 
+// RoomList names the rooms the person can join in one Accounts workspace.
+type RoomList struct {
+	Workspace string   `json:"workspace"`
+	Rooms     []string `json:"rooms"`
+}
+
+// Rooms lists active public rooms and the person's active private rooms.
+func (c Client) Rooms(ctx context.Context, accessToken string) (RoomList, error) {
+	var list RoomList
+
+	err := c.call(ctx, http.MethodGet, "/api/hep/rooms", accessToken, nil, &list)
+
+	return list, err
+}
+
 // PullRequest names a GitHub pull request: github.com/<owner>/<repo> and its number.
 type PullRequest struct {
 	Repository string `json:"repository"`

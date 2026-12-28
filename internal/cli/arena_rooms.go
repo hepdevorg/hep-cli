@@ -37,7 +37,7 @@ func (a *arenaRooms) group(use, short string, commands ...*cobra.Command) *cobra
 }
 
 // call runs one request to Arena as the person.
-func (a *arenaRooms) call(cmd *cobra.Command, request func(client arena.Client, token string) error) error {
+func (a *arenaRooms) call(cmd *cobra.Command, request func(arena.Client, *gateway.Minted) error) error {
 	run, err := newGatewayRun(a.env, cmd, a.environment)
 	if err != nil {
 		return err
@@ -46,9 +46,57 @@ func (a *arenaRooms) call(cmd *cobra.Command, request func(client arena.Client, 
 	client := *run.service.HTTP
 	client.Timeout = arenaTimeout
 
-	return asPerson(cmd.Context(), run, func(token string) error {
-		return request(arena.Client{Origin: run.profile.Arena, HTTP: &client}, token)
+	return asPerson(cmd.Context(), run, func(minted *gateway.Minted) error {
+		return request(arena.Client{Origin: run.profile.Arena, HTTP: &client}, minted)
 	})
+}
+
+func arenaRoomsCommand(env *Env) *cobra.Command {
+	a := &arenaRooms{env: env}
+	command := &cobra.Command{
+		Use: "rooms", Short: "List the rooms you can join", Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.listRooms(cmd) },
+	}
+	command.Flags().StringVar(&a.environment, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
+	command.Flags().BoolVar(&a.json, "json", false, "Print JSON")
+
+	return command
+}
+
+func (a *arenaRooms) listRooms(cmd *cobra.Command) error {
+	var list arena.RoomList
+
+	if err := a.call(cmd, func(client arena.Client, minted *gateway.Minted) (err error) {
+		list, err = client.Rooms(cmd.Context(), minted.Access.Token)
+		if err != nil {
+			return err
+		}
+
+		if list.Workspace != minted.Session.Workspace || list.Rooms == nil {
+			return exit.New(exit.Blocked, "Arena did not return a room list for the selected workspace")
+		}
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if a.json {
+		return printJSON(cmd, list)
+	}
+
+	var text strings.Builder
+	for _, room := range list.Rooms {
+		fmt.Fprintf(&text, "#%s\n", gateway.Clean(room, maxText))
+	}
+
+	if len(list.Rooms) == 0 {
+		text.WriteString("No rooms available.\n")
+	}
+
+	_, err := fmt.Fprint(cmd.OutOrStdout(), text.String())
+
+	return err
 }
 
 func arenaNotifyCommand(env *Env) *cobra.Command {
@@ -103,8 +151,8 @@ func (a *arenaRooms) notifyApproval(cmd *cobra.Command, link, room string) error
 
 	var posted arena.Posted
 
-	if err = a.call(cmd, func(client arena.Client, token string) (err error) {
-		posted, err = client.ShareApproval(cmd.Context(), token, approval, screenshot)
+	if err = a.call(cmd, func(client arena.Client, minted *gateway.Minted) (err error) {
+		posted, err = client.ShareApproval(cmd.Context(), minted.Access.Token, approval, screenshot)
 
 		return err
 	}); err != nil {
@@ -271,8 +319,8 @@ func (a *arenaRooms) createWebhook(cmd *cobra.Command, room, name string) error 
 
 	var made arena.NewWebhook
 
-	if err := a.call(cmd, func(client arena.Client, token string) (err error) {
-		made, err = client.CreateWebhook(cmd.Context(), token, room, name)
+	if err := a.call(cmd, func(client arena.Client, minted *gateway.Minted) (err error) {
+		made, err = client.CreateWebhook(cmd.Context(), minted.Access.Token, room, name)
 
 		return err
 	}); err != nil {
@@ -291,8 +339,8 @@ func (a *arenaRooms) createWebhook(cmd *cobra.Command, room, name string) error 
 func (a *arenaRooms) listWebhooks(cmd *cobra.Command) error {
 	webhooks := []arena.Webhook{}
 
-	if err := a.call(cmd, func(client arena.Client, token string) (err error) {
-		webhooks, err = client.Webhooks(cmd.Context(), token)
+	if err := a.call(cmd, func(client arena.Client, minted *gateway.Minted) (err error) {
+		webhooks, err = client.Webhooks(cmd.Context(), minted.Access.Token)
 
 		return err
 	}); err != nil {
@@ -319,8 +367,8 @@ func (a *arenaRooms) listWebhooks(cmd *cobra.Command) error {
 }
 
 func (a *arenaRooms) deleteWebhook(cmd *cobra.Command, id string) error {
-	if err := a.call(cmd, func(client arena.Client, token string) error {
-		return client.DeleteWebhook(cmd.Context(), token, id)
+	if err := a.call(cmd, func(client arena.Client, minted *gateway.Minted) error {
+		return client.DeleteWebhook(cmd.Context(), minted.Access.Token, id)
 	}); err != nil {
 		return err
 	}
