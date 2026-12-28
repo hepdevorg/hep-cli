@@ -481,8 +481,9 @@ func (p publishCommands) ls() *cobra.Command {
 				return r.search(ctx, args[0], tags)
 			}
 
-			if len(tags) == 1 {
-				options.Tag = tags[0]
+			// The list takes one tag, the last.
+			if len(tags) > 0 {
+				options.Tag = tags[len(tags)-1]
 			}
 
 			entries, err := collect(r.api.Documents(ctx, options))
@@ -505,14 +506,11 @@ func (p publishCommands) ls() *cobra.Command {
 		"published ones by title, description, tags and text, and print each one's title and address."
 	cmd.Flags().StringVar(&options.State, "state", "",
 		"published (default), unpublished, taken_down or all; not with WORDS")
-	cmd.Flags().StringSliceVar(&tags, "tag", nil,
+	cmd.Flags().StringArrayVar(&tags, "tag", nil,
 		"Only Documents with this tag; with WORDS, with every tag (repeated or comma-separated)")
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
-		switch {
-		case len(args) == 1 && cmd.Flags().Changed("state"):
+		if len(args) == 1 && cmd.Flags().Changed("state") {
 			return exit.New(exit.Usage, "WORDS search published Documents only; use --state without them")
-		case len(args) == 0 && len(tags) > 1:
-			return exit.New(exit.Usage, "more than one --tag needs WORDS ('' matches every published Document)")
 		}
 
 		return nil
@@ -521,8 +519,11 @@ func (p publishCommands) ls() *cobra.Command {
 	return cmd
 }
 
-// search prints the published Documents that match words and have every tag.
+// search prints the published Documents that match words and have every tag;
+// one of tags can be several with commas.
 func (r *publishRun) search(ctx context.Context, words string, tags []string) error {
+	tags = strings.FieldsFunc(strings.Join(tags, ","), func(c rune) bool { return c == ',' })
+
 	items, err := collect(r.api.Search(ctx, words, client.FeedOptions{Tags: tags}))
 	if err != nil {
 		return err

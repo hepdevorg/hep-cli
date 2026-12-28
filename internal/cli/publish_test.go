@@ -131,6 +131,11 @@ func TestPublishCommands(t *testing.T) {
 			want:    "demo  r2  published  public  https://qa.hepvw.com/demo/\n",
 		},
 		{
+			name: "ls takes the last tag", args: []string{"ls", "--tag", "a", "--tag", "b"}, response: page(publishEntry),
+			targets: []string{"GET /v1/documents?tag=b"},
+			want:    "demo  r2  published  public  https://qa.hepvw.com/demo/\n",
+		},
+		{
 			name: "access", args: []string{"access", "demo"}, response: publishAccessView,
 			targets: []string{"GET /v1/documents/demo/access"},
 			want: "Access: restricted\nViewers: Ann <a@x>, b@y\nCreator: Cy <c@x>\n" +
@@ -168,8 +173,8 @@ func TestPublishCommands(t *testing.T) {
 			want:     "r2  2026-11-30 14:00 UTC  Demo (restored from r1)\n",
 		},
 		{
-			name: "search", args: []string{"ls", "hello world", "--tag", "a,b"}, response: page(item),
-			targets: []string{"GET /v1/search?q=hello+world&tag=a&tag=b"},
+			name: "search", args: []string{"ls", "hello world", "--tag", "a,b", "--tag", "c"}, response: page(item),
+			targets: []string{"GET /v1/search?q=hello+world&tag=a&tag=b&tag=c"},
 			want:    "demo  Demo  https://qa.hepvw.com/demo/\n",
 		},
 		{
@@ -524,7 +529,6 @@ func TestPublishRefusalsBeforeAnyRequest(t *testing.T) {
 		{"fetch a file of revision 0", []string{"fetch", "demo@0/index.html"}},
 		{"fetch two revisions", []string{"fetch", "demo@1", "--revision", "2"}},
 		{"search with a state", []string{"ls", "words", "--state", "all"}},
-		{"list by two tags", []string{"ls", "--tag", "a,b"}},
 		{"fetch revision 0", []string{"fetch", "demo", "--revision", "0"}},
 		{"access without a slug", []string{"access"}},
 		// --viewer names the Viewers of restricted Access only, each a plain email.

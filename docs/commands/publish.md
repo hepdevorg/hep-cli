@@ -31,10 +31,11 @@ hep publish ls "revenue" --tag finance             # search: slug, title, addres
 ```
 
 `hep publish ls WORDS` searches the published Documents instead of listing them, so it takes no
-`--state`, and with several `--tag` each must match; without words `--tag` takes one. With `--json` a
+`--state`, and with several `--tag` each must match; without words the last `--tag` counts. With `--json` a
 search prints items with `slug`, `title`, `description`, `tags`, `current_revision`, `published_at`,
 `url`, `preview_url` and `access`, and the list prints `document` and `revision` pairs. `hep publish push`
-and `hep publish ls` print each Document's address, to open in a browser.
+and `hep publish ls` print each Document's address, to open in a browser (`--state all` lists unpublished
+ones too).
 
 `hep publish fetch SLUG/PATH` writes that file's bytes to stdout, also with `--json`; `--output` saves
 them to a new file instead. `SLUG@N` and `--revision N` say the same thing: give one of them.
