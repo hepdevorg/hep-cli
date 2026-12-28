@@ -41,6 +41,11 @@ var arenaHarnesses = map[string]arenaHarness{
 		program: "claude",
 		join:    map[string]string{"prod": "/hep:arena join", "qa": "/hep-qa:arena join"},
 	},
+	"pi": {
+		name:    "pi",
+		program: "pi",
+		join:    map[string]string{"prod": "/hep-arena join", "qa": "/hep-qa-arena join"},
+	},
 }
 
 func arenaHarnessNames() string {

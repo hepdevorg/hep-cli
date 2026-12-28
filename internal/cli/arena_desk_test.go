@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,8 +27,23 @@ func TestDeskCallTakesTheNamesOfTheTools(t *testing.T) {
 		}
 	}
 
+	// The background process works in another folder than the agent.
+	here, err := filepath.Abs("notes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for given, sent := range map[string]string{
+		`{"path":"notes.md","title":"a"}`: `{"path":"` + here + `","target":"#all","title":"a"}`,
+		`{"path":"/tmp/a.md","id":"d1"}`:  `{"id":"d1","path":"/tmp/a.md"}`,
+	} {
+		if got, err := deskCall("publish", []byte(given), "all"); err != nil || string(got.Args) != sent {
+			t.Errorf("publish %s: %s, %v", given, got.Args, err)
+		}
+	}
+
 	for name, arguments := range map[string]string{
-		"send": `{"content":"a","reply_to":"b"}`, "read": `null`, "tasks": `[]`, "leave": `{}`,
+		"publish": `{}`, "send": `{"content":"a","reply_to":"b"}`, "read": `null`, "tasks": `[]`, "leave": `{}`,
 	} {
 		if got, err := deskCall(name, []byte(arguments), "all"); err == nil {
 			t.Errorf("%s %s was sent as %s", name, arguments, got.Args)

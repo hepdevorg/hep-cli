@@ -51,6 +51,7 @@ type deskOptions struct {
 
 	while  int
 	detach string
+	again  bool
 }
 
 func (o *deskOptions) deskFlags(cmd *cobra.Command) {
@@ -90,22 +91,34 @@ func arenaOpenCommand(env *Env) *cobra.Command {
 	o.flags(command)
 	command.Flags().StringVar(&o.session, "session", "", "The agent session's ID (default: the one this command runs in)")
 	command.Flags().IntVar(&o.while, "while", 0, "Leave when the process with this ID ends")
+	command.Flags().BoolVar(&o.again, "again", false, "Return to the room this session was in; do nothing when it was in none")
 
 	return command
 }
 
 func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
-	if _, err := o.selected(); err != nil {
+	place, err := o.place(env)
+	if err != nil {
+		return err
+	}
+
+	seats := seatOf(place)
+
+	if o.again {
+		seat, found := seats.read()
+		if !found {
+			return nil
+		}
+
+		o.harness, o.room, o.name = seat.Harness, seat.Room, seat.Name
+	}
+
+	if _, err = o.selected(); err != nil {
 		return err
 	}
 
 	if o.while <= 0 {
 		return exit.New(exit.Usage, "--while is the process ID of the session")
-	}
-
-	place, err := o.place(env)
-	if err != nil {
-		return err
 	}
 
 	variables := []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
@@ -120,6 +133,10 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 		return append(o.arguments(), "--detach="+string(way))
 	}}
 	if err = daemon.Start(cmd.Context(), program, env.Source.Get("XDG_RUNTIME_DIR")); errors.Is(err, daemon.ErrHeld) {
+		if o.again {
+			return nil
+		}
+
 		return exit.New(exit.Blocked, "this session is in a room already; leave it first")
 	} else if err != nil {
 		return err
@@ -132,6 +149,10 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 
 	if about.Left != "" {
 		return exit.New(exit.Blocked, about.Left)
+	}
+
+	if err = seats.write(seat{Harness: o.harness, Room: about.Room, Name: about.Agent}); err != nil {
+		return err
 	}
 
 	if jsonOutput(cmd) {
@@ -429,7 +450,13 @@ func arenaCallCommand(env *Env) *cobra.Command {
 			"  create  target, title, after, priority\n" +
 			"  claim   target, number\n" +
 			"  update  target, number, status, after, priority\n" +
-			"  file    id\n\n" +
+			"  file    id\n" +
+			"  publish path, target, title, kind, id\n" +
+			"  documents target\n" +
+			"  document  id\n" +
+			"  themes\n" +
+			"  theme   id, name, light, dark, fonts\n" +
+			"  rename  name\n\n" +
 			"target defaults to the room this session joined.",
 		Hidden: true,
 		Args: func(_ *cobra.Command, args []string) error {
@@ -488,6 +515,20 @@ func (o *deskOptions) call(cmd *cobra.Command, env *Env, args []string) error {
 		return exit.New(exit.Blocked, text)
 	}
 
+	if args[0] == "rename" {
+		var now struct {
+			Name string `json:"name"`
+		}
+
+		seats := seatOf(place)
+		if seat, found := seats.read(); found && sonic.ConfigStd.Unmarshal(reply.Data, &now) == nil && now.Name != "" {
+			seat.Name = now.Name
+			if err = seats.write(seat); err != nil {
+				return err
+			}
+		}
+	}
+
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", reply.Data)
 
 	return err
@@ -505,15 +546,21 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 		op, target string
 		renamed    map[string]string
 	}{
-		"send":   {op: "send", target: "target", renamed: map[string]string{"reply_to": "replyTo", "send_draft": "sendDraft"}},
-		"decide": {op: "decide", renamed: map[string]string{"trigger": "messageId"}},
-		"read":   {op: "read", target: "channel"},
-		"react":  {op: "react", renamed: map[string]string{"msg": "messageId"}},
-		"tasks":  {op: "tasks", target: "channel"},
-		"create": {op: "new-task", target: "target"},
-		"claim":  {op: "claim", target: "channel"},
-		"update": {op: "update", target: "channel"},
-		"file":   {op: "attachment"},
+		"send":      {op: "send", target: "target", renamed: map[string]string{"reply_to": "replyTo", "send_draft": "sendDraft"}},
+		"decide":    {op: "decide", renamed: map[string]string{"trigger": "messageId"}},
+		"read":      {op: "read", target: "channel"},
+		"react":     {op: "react", renamed: map[string]string{"msg": "messageId"}},
+		"tasks":     {op: "tasks", target: "channel"},
+		"create":    {op: "new-task", target: "target"},
+		"claim":     {op: "claim", target: "channel"},
+		"update":    {op: "update", target: "channel"},
+		"file":      {op: "attachment"},
+		"publish":   {op: "publish", target: "target"},
+		"documents": {op: "documents", target: "target"},
+		"document":  {op: "document"},
+		"themes":    {op: "themes"},
+		"theme":     {op: "theme"},
+		"rename":    {op: "identity"},
 	}[name]
 	if !ok {
 		return arena.Request{}, exit.New(exit.Usage, "unknown operation "+strconv.Quote(name)+"; see hep alpha arena call --help")
@@ -530,7 +577,14 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 		}
 	}
 
-	if known.target != "" {
+	if name == "publish" {
+		if err := absolutePath(fields); err != nil {
+			return arena.Request{}, err
+		}
+	}
+
+	// A document that exists stays in its room.
+	if known.target != "" && (name != "publish" || fields["id"] == nil) {
 		target, given := fields["target"]
 		if !given {
 			target, _ = sonic.ConfigStd.Marshal("#" + strings.TrimPrefix(room, "#")) //nolint:errcheck // A string.
@@ -545,8 +599,29 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 	return arena.Request{Op: "call", Name: known.op, Args: line}, err
 }
 
+// absolutePath makes the file of a document one that the background process
+// finds: it works in another folder than the agent.
+func absolutePath(fields map[string]json.RawMessage) error {
+	var path string
+	if sonic.ConfigStd.Unmarshal(fields["path"], &path) != nil || path == "" {
+		return exit.New(exit.Usage, "publish needs the path of a Markdown file")
+	}
+
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+
+	fields["path"], err = sonic.ConfigStd.Marshal(path)
+
+	return err
+}
+
 func arenaLeaveCommand(env *Env) *cobra.Command {
-	var o deskOptions
+	var (
+		o       deskOptions
+		returns bool
+	)
 
 	command := &cobra.Command{
 		Use:    "leave",
@@ -559,12 +634,19 @@ func arenaLeaveCommand(env *Env) *cobra.Command {
 				return err
 			}
 
+			if !returns {
+				if err = seatOf(place).remove(); err != nil {
+					return err
+				}
+			}
+
 			_, err = askDesk(cmd.Context(), place, arena.Request{Op: "call", Name: "leave"})
 
 			return err
 		},
 	}
 	o.deskFlags(command)
+	command.Flags().BoolVar(&returns, "return", false, "The session returns when it is opened again")
 
 	return command
 }
