@@ -149,37 +149,47 @@ func (l *keyLink) run(ctx context.Context) error {
 	return l.print(link)
 }
 
-// asPerson asks with hep's sign-in in its selected workspace, minting a new
-// token once if Accounts refuses the cached one.
+// asPerson asks with hep's sign-in in its selected workspace.
 func (l *keyLink) asPerson(ctx context.Context, client *keyrequest.Client) (keyrequest.Link, error) {
 	service, err := newHepService(l.env, l.cmd, "", "")
 	if err != nil {
 		return keyrequest.Link{}, err
 	}
 
-	signIn, rejected := "", ""
-
-	for {
-		minted, err := service.Mint(ctx, l.profile, gateway.AudienceAccounts, signIn, rejected)
-		if err != nil {
-			return keyrequest.Link{}, err
-		}
-
-		selected, err := uuid.Parse(minted.Session.Workspace)
-
-		switch {
-		case err != nil:
-			return keyrequest.Link{}, exit.New(exit.Auth, "no workspace selected; run `hep workspaces list`, "+
-				"then `hep workspaces use <name-or-id>`")
-		case l.workspace != uuid.Nil && l.workspace != selected:
+	return asAccountsPerson(ctx, service, l.profile, func(token string, selected uuid.UUID) (keyrequest.Link, error) {
+		if l.workspace != uuid.Nil && l.workspace != selected {
 			return keyrequest.Link{}, exit.New(exit.WrongWorkspace, "hep's sign-in is for workspace "+
 				selected.String()+", not "+l.workspace.String()+"; no link was made. Run `hep workspaces use "+
 				l.workspace.String()+"` to switch")
 		}
 
-		link, err := client.Create(ctx, minted.Access.Token, keyrequest.Request{
-			Permissions: l.permissions, WorkspaceID: selected,
-		})
+		return client.Create(ctx, token, keyrequest.Request{Permissions: l.permissions, WorkspaceID: selected})
+	})
+}
+
+// asAccountsPerson calls Accounts with hep's sign-in in its selected
+// workspace, minting a new token once if Accounts refuses the cached one.
+func asAccountsPerson[T any](
+	ctx context.Context, service *gateway.Service, profile gateway.Profile,
+	call func(token string, workspace uuid.UUID) (T, error),
+) (T, error) {
+	var none T
+
+	signIn, rejected := "", ""
+
+	for {
+		minted, err := service.Mint(ctx, profile, gateway.AudienceAccounts, signIn, rejected)
+		if err != nil {
+			return none, err
+		}
+
+		selected, err := uuid.Parse(minted.Session.Workspace)
+		if err != nil {
+			return none, exit.New(exit.Auth, "no workspace selected; run `hep workspaces list`, "+
+				"then `hep workspaces use <name-or-id>`")
+		}
+
+		answer, err := call(minted.Access.Token, selected)
 		if refusal, ok := errors.AsType[*accountapi.Error](err); ok && refusal.Code == accountapi.InvalidToken &&
 			rejected == "" {
 			signIn, rejected = minted.Session.ID, minted.Access.Token
@@ -187,7 +197,7 @@ func (l *keyLink) asPerson(ctx context.Context, client *keyrequest.Client) (keyr
 			continue
 		}
 
-		return link, err
+		return answer, err
 	}
 }
 

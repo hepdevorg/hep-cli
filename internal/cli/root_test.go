@@ -215,6 +215,10 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 			args = append(args, "Acme")
 		}
 
+		if len(path) == 2 && path[0] == "projects" && path[1] == "update" {
+			args = append(args, "console")
+		}
+
 		if len(path) == 1 && path[0] == "claude" {
 			// Every argument is Claude Code's; without claude on PATH none starts.
 			want = exit.NotFound
