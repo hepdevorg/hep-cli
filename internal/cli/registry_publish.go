@@ -14,7 +14,18 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/registry"
 )
 
-func skillsPublishCommand(env *Env) *cobra.Command {
+func registryCommand(env *Env) *cobra.Command {
+	group := &cobra.Command{
+		Use:   "registry",
+		Short: "Work with hepos Registry",
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
+	}
+	group.AddCommand(registryPublishCommand(env))
+
+	return group
+}
+
+func registryPublishCommand(env *Env) *cobra.Command {
 	var envName, path string
 
 	cmd := &cobra.Command{
@@ -76,7 +87,7 @@ func registryPublish(ctx context.Context, env *Env, cmd *cobra.Command, envName,
 func readRegistrySnapshot(env *Env, input io.Reader, path string) ([]byte, error) {
 	switch path {
 	case "":
-		return nil, exit.New(exit.Usage, "skills publish requires --file PATH (or --file - for stdin)")
+		return nil, exit.New(exit.Usage, "registry publish requires --file PATH (or --file - for stdin)")
 	case "-":
 		if env.Terminal != nil && env.Terminal(env.Stdin) {
 			return nil, exit.New(exit.Usage, "--file - requires piped or redirected stdin, not a terminal")

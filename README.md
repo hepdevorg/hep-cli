@@ -50,7 +50,7 @@ Give your coding assistant access to your workspace's approved third-party MCP t
 
 ### hepos Registry
 
-Install skills and subagents your workspace has approved for your coding assistant. See `hep skills --help`, or follow the [Registry setup guide](docs/commands/registry.md#hepos-registry-registry).
+Install agents and skills your workspace has approved for your coding assistant. See `hep skills --help` and `hep subagent --help`, or follow the [Registry setup guide](docs/commands/registry.md#hepos-registry-registry).
 
 ### hepos Todo
 

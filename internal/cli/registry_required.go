@@ -23,8 +23,6 @@ type requirement struct {
 	Name   string           `json:"name"`
 	// Source is the repository, host/owner/repo.
 	Source string `json:"source"`
-	// paths are where agnthub would place a skill, one per directory.
-	paths []string
 	// installs is whether agnthub would place a skill, not use one that is there.
 	installs bool
 }
@@ -40,38 +38,10 @@ func appendRequired(requires, more []requirement) []requirement {
 			requires = append(requires, next)
 		} else {
 			requires[i].installs = requires[i].installs || next.installs
-			requires[i].paths = append(requires[i].paths, next.paths...)
 		}
 	}
 
 	return requires
-}
-
-// requiredTwice says for each skill agent a brings along that the run also
-// installs, by name and to the same place, from another repository: whichever
-// comes second would find the other's.
-func (a registryAction) requiredTwice(actions []registryAction) []string {
-	var twice []string
-
-	for _, needs := range a.requires {
-		for _, skill := range actions {
-			if skill.Kind != registry.KindSkill || skill.Name != needs.Name ||
-				registry.SameRepo(skill.Repo, needs.Source) {
-				continue
-			}
-
-			if slices.ContainsFunc(skill.placements(), func(harness string) bool {
-				return slices.ContainsFunc(needs.paths, func(path string) bool {
-					return registry.SamePlace(path, skill.place(harness))
-				})
-			}) {
-				twice = append(twice, "agent "+a.Name+" requires skill "+needs.Name+" from "+needs.Source+
-					", and this run installs the one from "+skill.Repo+" to the same place")
-			}
-		}
-	}
-
-	return twice
 }
 
 // requiredRepo is the repository (host/owner/repo) source, a git URL at the

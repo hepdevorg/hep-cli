@@ -6,8 +6,8 @@
 
 ```sh
 hep login --env qa
-hep skills publish --env qa --file snapshot.json
-hep skills publish --env qa --file - --json < snapshot.json
+hep registry publish --env qa --file snapshot.json
+hep registry publish --env qa --file - --json < snapshot.json
 ```
 
 Sign in as a workspace owner or admin using `hep login` for the same environment. Publication
@@ -37,10 +37,9 @@ again if the outcome was not confirmed.
 
 ```sh
 hep skills add owner/repo --skill name --agent claude-code -y
-hep skills add owner/repo --subagent name --agent claude-code --yes
+hep subagent add owner/repo --agent name --harness claude-code --yes
 ```
 
-`--agent` names the tool, here always Claude Code; `--subagent` names an agent that tool runs.
 These commands use your production `hep login`. For QA, add `--qa` to the sign-in and
 install commands. The Registry resolves
 GitHub `owner/repo` and serves the exact approved version subject to workspace install
@@ -106,7 +105,7 @@ portable-agent conversion, plugins, upgrades, or removal. Sources with a truncat
 resolve listing and locks with unsupported schema versions are refused. Flags of the install
 for your user (below), such as `--dry-run`, are refused here.
 
-## Approved skills and subagents
+## Approved skills and agents
 
 ```sh
 hep skills                                       # in a terminal: one list to add, update and remove
@@ -115,16 +114,15 @@ hep skills add xlsx --harness claude-code,pi
 hep skills add acme/skills:pdf                   # the source, where several have the name
 hep skills update --yes                          # without a terminal
 hep skills remove xlsx --harness pi
-hep skills add --subagent trend-analyst --harness omp --omp-profile work
-hep skills update --subagent all --yes           # every subagent hep installed
+hep subagent add trend-analyst --harness omp --omp-profile work
 ```
 
-`hep skills` manages the skills and the subagents your workspace approved in hepos Registry: a skill is an
-argument, a subagent a `--subagent NAME`. It installs for your user, not for one project, and uses your
+`hep skills` manages the skills your workspace approved in hepos Registry, and `hep subagent` the
+agents, with the same commands. They install for your user, not for one project, and use your
 production `hep login`; add `--qa` for QA. `hep install` installs none of them. Agents also
 find approved skills and agents on demand through hepm.
 
-`hep skills` in a terminal shows one list, the skills and then the subagents: `+` new, `↑` update (your workspace approved a newer
+`hep skills` in a terminal shows one list: `+` new, `↑` update (your workspace approved a newer
 version), `✓` up to date, `!` no longer approved, and the tools that have each. Tick one to add it,
 untick one to remove it; what stays ticked is updated. For what you add, hep then asks which tools
 (each omp profile has its own row; those that have hepos start ticked) unless there is only one.
@@ -136,15 +134,12 @@ pinned tools and changes nothing else. Without a terminal it prints the list.
 
 | Command | What it does |
 |---|---|
-| `hep skills list [--json]` | The approved and the installed skills and subagents: name, which of the two it is, source, versions (commits), state and tools |
-| `hep skills add NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, or `--subagent NAME` instead of `NAME...` | Install them, or update them where they are. Without `--harness` a terminal asks; else the tools that have hepos get them. `--skill` and `--agent` select the [project preview](#native-project-install-preview) |
-| `hep skills update [NAME...] [--yes] [--dry-run]`, or `--subagent NAME` instead of `NAME...` | Bring the named ones to the newest approved version in each tool that has them. Without a name, every installed skill; with `--subagent all`, every installed subagent |
-| `hep skills remove NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, or `--subagent NAME` instead of `NAME...` | Remove them from every tool hep installed them in, or only the named tools |
+| `hep skills list [--json]`, `hep subagent list [--json]` | The approved and the installed ones: name, source, versions (commits), state and tools |
+| `hep skills add NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, the same for `hep subagent add` | Install them, or update them where they are. Without `--harness` a terminal asks; else the tools that have hepos get them. `--skill` and `--agent` select the [project preview](#native-project-install-preview) |
+| `hep skills update [NAME...] [--yes] [--dry-run]`, the same for `hep subagent update` | Bring the named ones, or every installed one, to the newest approved version in each tool that has them |
+| `hep skills remove NAME... [--harness ID,…] [--omp-profile NAME] [--yes] [--dry-run]`, the same for `hep subagent remove` | Remove them from every tool hep installed them in, or only the named tools |
 
-A skill and a subagent that requires a skill of that name can go in one run of the list: from one repository
-they share it, and from two hep refuses (exit 4) before it changes anything.
-
-`--subagent` is repeatable. One command takes skills or subagents, not both. NAME is a name, or `owner/repo:name` (or `github.com/owner/repo:name`) where several sources have
+NAME is a name, or `owner/repo:name` (or `github.com/owner/repo:name`) where several sources have
 it; without the source that exits 2 and names them. One the Registry refused, or that waits for a
 review, says why and exits 6 or 7 as in the preview; one nobody approved exits 3. Adding twice
 changes nothing. The Registry has an entry for each spelling of a repository's address, such as
@@ -158,7 +153,7 @@ terminal, or with `--json`) they exit 2 and change nothing unless `--yes` (`-y`)
 `list` and `--dry-run` need no `--yes`. The list uses your sign-in; without one, the Registry key hep has
 stored, if any. What agnthub, the skills CLI and npm print shows only when they fail.
 
-`--json` prints one document. `list` has `entries` with `kind` (`skill`, or `agent` for a subagent), `name`, `source`, `approved_version`,
+`--json` prints one document. `list` has `entries` with `name`, `source`, `approved_version`,
 `installed_version`, `tools` and `state` (`new`, `update`, `up_to_date` or `not_approved`). `add`
 and `update` have `entries` with `harnesses`, `changed`, `state`, the `commands` they run,
 `identity`, for an agent `requires` (what it brings along: `kind`, `name`, `source`, `identity`) and, for
@@ -295,7 +290,7 @@ still has its commit. What the skills CLI left before its lock named it hep cann
 yours: install and uninstall report the path, which you remove (if you did not put it there)
 before running the install again.
 
-`hep skills remove` and `hep uninstall` remove an agent with `agnthub remove … -- <key>` (its source and name),
+`hep subagent remove`, `hep skills remove` and `hep uninstall` remove an agent with `agnthub remove … -- <key>` (its source and name),
 while agnthub's lock still has it at the commit hep installed and each file has the digest hep
 recorded. agnthub removes every file of the agent its run selects: for an omp profile, each one
 its ownership records (`$XDG_STATE_HOME/agnthub/installations.json`) bind to that profile, under

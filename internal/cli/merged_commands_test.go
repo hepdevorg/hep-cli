@@ -17,8 +17,6 @@ func TestMergedCommandsAreGone(t *testing.T) {
 	const id = "00000000-0000-7000-8000-000000000001"
 
 	for _, line := range []string{
-		"subagent", "subagent list", "subagent add reviewer --yes", "subagent update --yes",
-		"subagent remove reviewer --yes", "registry", "registry publish --file -",
 		"brain context", "brain context --query expiry", "brain cat /me/learnings/note.md",
 		"brain attest --stdin", "brain challenge --stdin", "brain resolve-objection --stdin",
 		"brain give-evidence --stdin", "brain proposals list", "brain proposals show " + id,

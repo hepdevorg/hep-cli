@@ -483,16 +483,7 @@ func TestSkillsReachGrokOnce(t *testing.T) {
 		t.Errorf("not one shared copy: %v", f.snapshot())
 	}
 
-	if _, stderr, code := f.run(
-		"",
-		"skills",
-		"add",
-		"--subagent",
-		"greeter",
-		"--harness",
-		"grok",
-		"--yes",
-	); code == 0 ||
+	if _, stderr, code := f.run("", "subagent", "add", "greeter", "--harness", "grok", "--yes"); code == 0 ||
 		!strings.Contains(stderr, "Grok Build") {
 		t.Errorf("an agent for Grok Build = %d, %q", code, stderr)
 	}

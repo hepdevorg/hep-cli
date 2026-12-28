@@ -287,9 +287,8 @@ func tarGz(t *testing.T, name, body string) []byte {
 	return buf.Bytes()
 }
 
-// addArtifacts runs `hep skills add` with the --agent names in args as
-// subagents, then with the --skill ones, each with the other args, until one
-// fails.
+// addArtifacts runs `hep subagent add` with the --agent names in args and `hep
+// skills add` with the --skill ones, each with the other args, until one fails.
 func (f *fixture) addArtifacts(stdin string, args ...string) (stdout, stderr string, code int) {
 	f.t.Helper()
 
@@ -309,19 +308,17 @@ func (f *fixture) addArtifacts(stdin string, args ...string) (stdout, stderr str
 		}
 	}
 
-	subagents := make([]string, len(agents))
-	for i, name := range agents {
-		subagents[i] = "--subagent=" + name
-	}
-
-	for _, names := range [][]string{subagents, skills} {
-		if len(names) == 0 || code != 0 {
+	for _, add := range []struct {
+		group string
+		names []string
+	}{{"subagent", agents}, {"skills", skills}} {
+		if len(add.names) == 0 || code != 0 {
 			continue
 		}
 
 		var out, errs string
 
-		out, errs, code = f.run(stdin, slices.Concat([]string{"skills", "add"}, names, flags)...)
+		out, errs, code = f.run(stdin, slices.Concat([]string{add.group, "add"}, add.names, flags)...)
 		stdout, stderr = stdout+out, stderr+errs
 	}
 
@@ -536,7 +533,7 @@ func TestRegistryInstallAndUninstall(t *testing.T) {
 		"status",
 	); !strings.Contains(
 		stdout,
-		"`hep skills --env qa` adds the skills and subagents",
+		"`hep skills --env qa` and `hep subagent --env qa` add",
 	) {
 		t.Fatalf("status after uninstall:\n%s", stdout)
 	}

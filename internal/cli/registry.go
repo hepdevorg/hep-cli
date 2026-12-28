@@ -202,7 +202,7 @@ func (r *gatewayRun) printRegistryStatus(report *registryStatusReport) {
 
 	if len(report.Packages) == 0 && len(report.Config) == 0 {
 		fmt.Fprintln(w, commandHints(r.cmd,
-			"Nothing installed. `hep skills` adds the skills and subagents your workspace approved."))
+			"Nothing installed. `hep skills` and `hep subagent` add what your workspace approved."))
 
 		return
 	}

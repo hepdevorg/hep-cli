@@ -62,7 +62,7 @@ func addRefused(t *testing.T, bundle nativeFixtureBundle, flags ...string) (stde
 
 	args := []string{"skills", "add", "acme/approved", "--skill", bundle.name, "--agent", "claude-code", "-y"}
 	if bundle.kind == "agent" {
-		args = []string{"skills", "add", "acme/approved", "--subagent", bundle.name, "--agent", "claude-code", "-y"}
+		args = []string{"subagent", "add", "acme/approved", "--agent", bundle.name, "--harness", "claude-code", "-y"}
 	}
 
 	out, stderr, code := f.run("", append(args, flags...)...)

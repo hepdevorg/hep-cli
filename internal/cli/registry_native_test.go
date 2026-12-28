@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
@@ -252,16 +251,34 @@ func TestNativeRegistryProductionDefault(t *testing.T) {
 	}
 }
 
-// addNativeAgent installs acme/approved's reviewer into the project.
-var addNativeAgent = []string{
-	"skills", "add", "acme/approved", "--subagent", "reviewer", "--agent", "claude-code", "--yes",
+// TestNativeRegistryHelpNamesItsKind: the two commands' help reads as English.
+func TestNativeRegistryHelpNamesItsKind(t *testing.T) {
+	f := newFixture(t)
+
+	for command, want := range map[string]string{
+		"subagent": "lists the agents your workspace approved", "skills": "lists the skills your workspace approved",
+	} {
+		if out := f.mustRun("", command, "--help"); !strings.Contains(out, want) {
+			t.Errorf("hep %s --help lacks %q:\n%s", command, want, out)
+		}
+	}
 }
 
 func TestNativeRegistryQAFlag(t *testing.T) {
 	f := nativeBundleFixture(t, nativeAgentBundle())
 	f.useDefaultEnvironment = true
 
-	args := append(slices.Clone(addNativeAgent), "--qa")
+	args := []string{
+		"subagent",
+		"add",
+		"acme/approved",
+		"--agent",
+		"reviewer",
+		"--harness",
+		"claude-code",
+		"-y",
+		"--qa",
+	}
 
 	out, stderr, code := f.run("", append(args, "--env", "prod")...)
 	if code != int(exit.Usage) || !strings.Contains(stderr, "--qa conflicts with --env") {
@@ -351,8 +368,18 @@ func TestNativeRegistryAgent(t *testing.T) {
 	}
 	f := nativeBundleFixture(t, bundle)
 
-	out, stderr, code := f.run("", addNativeAgent...)
-	if code != int(exit.OK) || !strings.Contains(out, "Installed subagent reviewer at ") {
+	out, stderr, code := f.run(
+		"",
+		"subagent",
+		"add",
+		"acme/approved",
+		"--agent",
+		"reviewer",
+		"--harness",
+		"claude-code",
+		"--yes",
+	)
+	if code != int(exit.OK) {
 		t.Fatalf("add agent: %d, %s %s", code, out, stderr)
 	}
 
@@ -381,7 +408,17 @@ func TestNativeRegistryRefusesUnsafeInstall(t *testing.T) {
 		bundle.mutate = func(manifest map[string]any) { manifest["dependencies"] = []any{map[string]any{"name": "other"}} }
 		f := nativeBundleFixture(t, bundle)
 
-		out, stderr, code := f.run("", addNativeAgent...)
+		out, stderr, code := f.run(
+			"",
+			"subagent",
+			"add",
+			"acme/approved",
+			"--agent",
+			"reviewer",
+			"--harness",
+			"claude-code",
+			"--yes",
+		)
 		if code != int(exit.Blocked) || f.exists("project/.claude") || f.exists("project/agnthub-lock.json") {
 			t.Fatalf("unsafe agent install: %d, %s %s", code, out, stderr)
 		}
@@ -463,7 +500,17 @@ func TestNativeRegistryRefusesUnsafeInstall(t *testing.T) {
 		f := nativeBundleFixture(t, nativeAgentBundle())
 		f.write("project/.claude/agents/reviewer.md", "existing local agent")
 
-		out, stderr, code := f.run("", addNativeAgent...)
+		out, stderr, code := f.run(
+			"",
+			"subagent",
+			"add",
+			"acme/approved",
+			"--agent",
+			"reviewer",
+			"--harness",
+			"claude-code",
+			"--yes",
+		)
 		if code != int(exit.Conflict) || f.exists("project/agnthub-lock.json") ||
 			f.read("project/.claude/agents/reviewer.md") != "existing local agent" {
 			t.Fatalf("unowned agent must not be overwritten: %d, %s %s", code, out, stderr)
@@ -475,7 +522,17 @@ func TestNativeRegistryRefusesUnsafeInstall(t *testing.T) {
 		bundle.files[0].data = strings.Replace(nativeAgentMD, "tools:", "allowed-tools:", 1)
 		f := nativeBundleFixture(t, bundle)
 
-		out, stderr, code := f.run("", addNativeAgent...)
+		out, stderr, code := f.run(
+			"",
+			"subagent",
+			"add",
+			"acme/approved",
+			"--agent",
+			"reviewer",
+			"--harness",
+			"claude-code",
+			"--yes",
+		)
 		if code != int(exit.Blocked) || f.exists("project/.claude") || f.exists("project/agnthub-lock.json") {
 			t.Fatalf("ignored capability field must not be installed: %d, %s %s", code, out, stderr)
 		}

@@ -33,8 +33,8 @@
 | `hep overview [--env qa\|prod] [--project SLUG] [--json]` | [Your spending, waiting approvals, Brain, Todo decisions, approved skills and MCP servers](commands/account.md#hep-overview) at a glance, read only |
 | `hep usage [--env qa\|prod] [--json]` | [What is left on your subscriptions, keys and hepos limits](commands/account.md#hep-usage), and your last 365 days |
 | `hep uninstall` | Take hepos out of the tools you pick, or name with `--harness` or `--omp-profile`, and restore what was there before; `--logout` also signs out ([hep uninstall](commands/setup.md#hep-uninstall)) |
-| `hep skills [list\|add\|update\|remove]` | List, install, update or remove the [skills and subagents your workspace approved](commands/registry.md#approved-skills-and-subagents); pick them in a terminal, or name a subagent with `--subagent NAME` |
-| `hep skills publish --file PATH [--env qa\|prod] [--json]` | [Record an immutable workspace Registry version](commands/registry.md#publish-a-workspace-version) from one explicit JSON snapshot |
+| `hep skills [list\|add\|update\|remove]` | List, install, update or remove the [skills your workspace approved](commands/registry.md#approved-skills-and-agents); pick them in a terminal |
+| `hep subagent [list\|add\|update\|remove]` | The same for [approved agents](commands/registry.md#approved-skills-and-agents) |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in; `remove` also takes `gateway` and `registry`, once no tool uses them |
 | `hep key link PERMISSION... [--workspace ID] [--env] [--json]` | Print a [5-minute link to Create API key](commands/account.md#hep-key-link) with these permissions chosen; the page shows who asked |
@@ -67,6 +67,7 @@
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
 | `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
+| `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |

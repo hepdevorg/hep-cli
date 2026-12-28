@@ -527,18 +527,7 @@ func TestRetiredKeysAreNeverSent(t *testing.T) {
 	r, fake := newRegistryFixture(t)
 	r.ring.secrets[credentials.Service+"/registry-qa.hep.dev"] = retired
 
-	stdout, stderr, code = r.run(
-		"",
-		"skills",
-		"add",
-		"--subagent",
-		"reviewer",
-		"--auth",
-		"key",
-		"--yes",
-		"--harness",
-		"omp",
-	)
+	stdout, stderr, code = r.run("", "subagent", "add", "reviewer", "--auth", "key", "--yes", "--harness", "omp")
 	if code != int(exit.Auth) || strings.Contains(stdout+stderr, retired) || r.toolRuns() != nil ||
 		fake.requests.Load() != 0 || !strings.Contains(stderr, "hep-v1- keys are retired") {
 		t.Errorf("registry install with a retired key = %d, %s", code, stderr)

@@ -18,21 +18,21 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/style"
 )
 
-// artifactKinds are what `hep skills` manages, in the order it lists them.
-var artifactKinds = []string{registry.KindSkill, registry.KindAgent}
-
-// artifactNoun is kind in people's words: `--agent` names a tool, so an agent
-// that a tool runs is a subagent.
-func artifactNoun(kind string) string {
-	if kind == registry.KindAgent {
-		return "subagent"
-	}
-
-	return kind
+// artifacts are the approved artifacts of one kind, which one command group
+// manages: `hep skills` the skills, `hep subagent` the agents.
+type artifacts struct {
+	group, kind string
+	// nameFlag and targetFlag select the project preview (nativeAdd).
+	nameFlag, targetFlag string
 }
 
-// everySubagent is the --subagent that updates all of them.
-const everySubagent = "all"
+func skillsCommand(env *Env) *cobra.Command {
+	return artifacts{group: "skills", kind: registry.KindSkill, nameFlag: "skill", targetFlag: "agent"}.command(env)
+}
+
+func subagentCommand(env *Env) *cobra.Command {
+	return artifacts{group: "subagent", kind: registry.KindAgent, nameFlag: "agent", targetFlag: "harness"}.command(env)
+}
 
 type artifactFlags struct {
 	envName, auth                string
@@ -63,16 +63,16 @@ func (flags *artifactFlags) tools(f *pflag.FlagSet, harness, profile string) {
 	addOMPProfileFlag(f, &flags.ompProfiles, profile)
 }
 
-func skillsCommand(env *Env) *cobra.Command {
+func (a artifacts) command(env *Env) *cobra.Command {
 	var flags artifactFlags
 
 	root := &cobra.Command{
-		Use:   "skills",
-		Short: "Add, update and remove the skills and subagents your workspace approved, and publish skills",
-		Long: "In a terminal, lists the skills and subagents your workspace approved in " + registryName +
-			" and where each is installed: tick one to add it, untick one to remove it. Elsewhere it prints the list.",
+		Use:   a.group,
+		Short: "Add, update and remove the " + a.kind + "s your workspace approved",
+		Long: "In a terminal, lists the " + a.kind + "s your workspace approved in " + registryName + " and where each is " +
+			"installed: tick one to add it, untick one to remove it. Elsewhere it prints the list.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := startArtifacts(env, cmd, &flags, registry.KindSkill)
+			s, err := a.start(env, cmd, &flags)
 			if err != nil {
 				return err
 			}
@@ -86,20 +86,19 @@ func skillsCommand(env *Env) *cobra.Command {
 	}
 
 	flags.connection(root.Flags())
-	root.AddCommand(skillsListCommand(env), skillsAddCommand(env), skillsUpdateCommand(env), skillsRemoveCommand(env),
-		skillsPublishCommand(env))
+	root.AddCommand(a.listCommand(env), a.addCommand(env), a.updateCommand(env), a.removeCommand(env))
 
 	return root
 }
 
-func skillsListCommand(env *Env) *cobra.Command {
+func (a artifacts) listCommand(env *Env) *cobra.Command {
 	var flags artifactFlags
 
 	command := &cobra.Command{
 		Use:   "list",
-		Short: "List the approved and the installed skills and subagents",
+		Short: "List the approved and the installed " + a.kind + "s",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := startArtifacts(env, cmd, &flags, registry.KindSkill)
+			s, err := a.start(env, cmd, &flags)
 			if err != nil {
 				return err
 			}
@@ -113,141 +112,106 @@ func skillsListCommand(env *Env) *cobra.Command {
 	return command
 }
 
-func skillsAddCommand(env *Env) *cobra.Command {
+func (a artifacts) addCommand(env *Env) *cobra.Command {
 	var (
-		flags                    artifactFlags
-		skills, subagents, tools []string
+		flags   artifactFlags
+		project nativeFlags
 	)
 
 	command := &cobra.Command{
-		Use:   "add <name>... | add --subagent <name>",
-		Short: "Install approved skills or subagents in your coding tools, or update them there",
-		Long: "Installs each approved skill, or with --subagent each approved subagent (its name, or " +
-			"owner/repo:name where several sources have the name) for your user. Without --harness it asks which " +
-			"tools; without a terminal it takes the ones that have hepos. A tool that has it already gets the newest " +
-			"approved version.\n\n" +
-			"Preview: `hep skills add <owner/repo> --skill <name> --agent claude-code`, or --subagent instead of " +
-			"--skill, installs one into this project's Claude Code configuration instead.",
+		Use:   "add <name>...",
+		Short: "Install approved " + a.kind + "s in your coding tools, or update them there",
+		Long: "Installs each approved " + a.kind + " (its name, or owner/repo:name where several sources have the name) " +
+			"for your user. Without --harness it asks which tools; without a terminal it takes the ones that have " +
+			"hepos. A tool that has it already gets the newest approved version.\n\n" +
+			"Preview: `hep " + a.group + " add <owner/repo> --" + a.nameFlag + " <name> --" + a.targetFlag +
+			" claude-code` installs one " + a.kind + " into this project's Claude Code configuration instead.",
 		Args: func(cmd *cobra.Command, args []string) error {
-			if intoProject(cmd) {
+			if a.intoProject(cmd) {
 				return nil
 			}
 
-			_, _, err := artifactNames(args, subagents)
-
-			return err
+			return a.checkNames(args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if intoProject(cmd) {
-				return addToProject(env, cmd, flags, skills, subagents, tools, args)
+			if a.intoProject(cmd) {
+				if a.kind == registry.KindAgent {
+					project.targets = flags.harnesses
+				}
+
+				return a.addToProject(env, cmd, flags, project, args)
 			}
 
-			kind, names, err := artifactNames(args, subagents)
+			s, err := a.startChange(env, cmd, &flags)
 			if err != nil {
 				return err
 			}
 
-			s, err := startArtifactChange(env, cmd, &flags, kind)
-			if err != nil {
-				return err
-			}
-
-			return s.add(cmd.Context(), names)
+			return s.add(cmd.Context(), args)
 		},
 	}
 
 	f := command.Flags()
 	flags.connection(f)
 	flags.changes(f)
-	flags.tools(f, "Install into these tools: "+strings.Join(registry.SupportedHarnesses(registry.KindSkill), ", ")+
-		"; a subagent into "+strings.Join(registry.SupportedHarnesses(registry.KindAgent), ", "),
+	flags.tools(f, "Install into these tools: "+strings.Join(registry.SupportedHarnesses(a.kind), ", "),
 		"omp profile to install into (repeatable; \"default\", or \"all\")")
-	subagentFlag(f, &subagents, "Install this approved subagent instead of a skill (repeatable)")
-	f.StringArrayVar(&skills, "skill", nil, "Project preview: the skill of <owner/repo> to install")
-	f.StringArrayVar(&tools, "agent", nil, "Project preview: claude-code")
+	f.StringArrayVar(&project.names, a.nameFlag, nil, "Project preview: the "+a.kind+" of <owner/repo> to install")
+
+	if a.kind == registry.KindSkill {
+		f.StringArrayVar(&project.targets, a.targetFlag, nil, "Project preview: claude-code")
+	}
 
 	return command
 }
 
-func skillsUpdateCommand(env *Env) *cobra.Command {
-	var (
-		flags     artifactFlags
-		subagents []string
-	)
-
-	// named are the names to update; none for every one hep installed.
-	named := func(args []string) (string, []string, error) {
-		switch {
-		case len(args) == 0 && len(subagents) == 0:
-			return registry.KindSkill, nil, nil
-		case len(args) == 0 && len(subagents) == 1 && subagents[0] == everySubagent:
-			return registry.KindAgent, nil, nil
-		default:
-			return artifactNames(args, subagents)
-		}
-	}
+func (a artifacts) updateCommand(env *Env) *cobra.Command {
+	var flags artifactFlags
 
 	command := &cobra.Command{
 		Use:   "update [name]...",
-		Short: "Bring installed skills or subagents to the newest approved version",
-		Long: "Updates the named skills, or every skill hep installed, in each tool that has them, to the newest " +
-			"version your workspace approved. With --subagent it updates that subagent instead, and with --subagent " +
-			"all every one hep installed.",
+		Short: "Bring installed " + a.kind + "s to the newest approved version",
+		Long: "Updates the named " + a.kind + "s, or every one hep installed, in each tool that has them, to the newest " +
+			"version your workspace approved.",
 		Args: func(_ *cobra.Command, args []string) error {
-			_, _, err := named(args)
+			if len(args) == 0 {
+				return nil
+			}
 
-			return err
+			return a.checkNames(args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			kind, names, err := named(args)
+			s, err := a.startChange(env, cmd, &flags)
 			if err != nil {
 				return err
 			}
 
-			s, err := startArtifactChange(env, cmd, &flags, kind)
-			if err != nil {
-				return err
-			}
-
-			return s.update(cmd.Context(), names)
+			return s.update(cmd.Context(), args)
 		},
 	}
 
 	flags.connection(command.Flags())
 	flags.changes(command.Flags())
-	subagentFlag(command.Flags(), &subagents, "Update this subagent instead of a skill (repeatable), or \"all\"")
 
 	return command
 }
 
-func skillsRemoveCommand(env *Env) *cobra.Command {
-	var (
-		flags     artifactFlags
-		subagents []string
-	)
+func (a artifacts) removeCommand(env *Env) *cobra.Command {
+	var flags artifactFlags
 
 	command := &cobra.Command{
-		Use:   "remove <name>... | remove --subagent <name>",
-		Short: "Remove skills or subagents hep installed",
-		Long: "Removes the named skills, or the --subagent ones, from every tool hep installed them in, or from the " +
-			"--harness ones, while they are still what hep installed. What you changed or put there yourself stays.",
-		Args: func(_ *cobra.Command, args []string) error {
-			_, _, err := artifactNames(args, subagents)
-
-			return err
-		},
+		Use:   "remove <name>...",
+		Short: "Remove " + a.kind + "s hep installed",
+		Long: "Removes the named " + a.kind + "s from every tool hep installed them in, or from the --harness ones, while " +
+			"they are still what hep installed. What you changed or put there yourself stays.",
+		Args: func(_ *cobra.Command, args []string) error { return a.checkNames(args) },
 		RunE: func(cmd *cobra.Command, args []string) error {
-			kind, names, err := artifactNames(args, subagents)
+			s, err := a.startChange(env, cmd, &flags)
 			if err != nil {
 				return err
 			}
 
-			s, err := startArtifactChange(env, cmd, &flags, kind)
-			if err != nil {
-				return err
-			}
-
-			return s.remove(cmd.Context(), names)
+			return s.remove(cmd.Context(), args)
 		},
 	}
 
@@ -255,51 +219,30 @@ func skillsRemoveCommand(env *Env) *cobra.Command {
 	f.StringVar(&flags.envName, "env", gateway.DefaultEnv, "hepos environment: qa or prod")
 	flags.changes(f)
 	flags.tools(f, "Remove from only these tools", "omp profile to remove from (repeatable; \"default\", or \"all\")")
-	subagentFlag(f, &subagents, "Remove this subagent instead of a skill (repeatable)")
 
 	return command
 }
 
-func subagentFlag(f *pflag.FlagSet, subagents *[]string, usage string) {
-	f.StringArrayVar(subagents, "subagent", nil, usage)
-}
-
-// artifactNames is what a command names: the skills in its arguments or the
-// --subagent ones. It refuses what is no name without repeating it: one may be
-// a pasted key.
-func artifactNames(skills, subagents []string) (kind string, names []string, err error) {
-	kind, names = registry.KindSkill, skills
-
-	if len(subagents) != 0 {
-		if len(skills) != 0 {
-			return "", nil, exit.New(exit.Usage, "name skills, or subagents with --subagent, not both; to take a "+
-				"subagent of a repository into this project, add --agent claude-code")
-		}
-
-		kind, names = registry.KindAgent, subagents
-	}
-
+// checkNames refuses arguments that are no names, without repeating them: one
+// may be a pasted key.
+func (a artifacts) checkNames(names []string) error {
 	if len(names) == 0 {
-		return "", nil, exit.New(exit.Usage, "name one or more skills, or a subagent with --subagent; `hep skills "+
-			"list` shows them")
+		return exit.New(exit.Usage, "name one or more "+a.kind+"s; `hep "+a.group+" list` shows them")
 	}
 
 	for _, name := range names {
 		if !registry.ValidSelector(name) || strings.HasPrefix(name, gateway.ScopedKeyPrefix) {
-			return "", nil, exit.New(exit.Usage, "give each "+artifactNoun(kind)+" by its name, or as owner/repo:name")
+			return exit.New(exit.Usage, "give each "+a.kind+" by its name, or as owner/repo:name")
 		}
 	}
 
-	return kind, names, nil
+	return nil
 }
 
-// artifactRun is one run of a `hep skills` command.
+// artifactRun is one run of a command group.
 type artifactRun struct {
 	*gatewayRun
-
-	// kind is what the run works on; a list and the picker take each in turn
-	// (of).
-	kind string
+	artifacts
 
 	flags  *artifactFlags
 	box    *registry.Toolbox
@@ -309,18 +252,7 @@ type artifactRun struct {
 	stored bool
 }
 
-// of is the run for kind.
-func (s *artifactRun) of(kind string) *artifactRun {
-	run := *s
-	run.kind = kind
-
-	return &run
-}
-
-// noun is the run's kind in people's words.
-func (s *artifactRun) noun() string { return artifactNoun(s.kind) }
-
-func startArtifacts(env *Env, cmd *cobra.Command, flags *artifactFlags, kind string) (*artifactRun, error) {
+func (a artifacts) start(env *Env, cmd *cobra.Command, flags *artifactFlags) (*artifactRun, error) {
 	if flags.auth != "" && flags.auth != gateway.AuthKey && flags.auth != gateway.AuthLogin {
 		return nil, exit.New(exit.Usage, "--auth must be key or login")
 	}
@@ -338,7 +270,7 @@ func startArtifacts(env *Env, cmd *cobra.Command, flags *artifactFlags, kind str
 	for _, name := range flags.harnesses {
 		if _, ok := gateway.LookupHarness(strings.TrimSpace(name)); !ok {
 			return nil, exit.New(exit.Usage, "unknown harness; choose from "+
-				strings.Join(registry.SupportedHarnesses(kind), ", "))
+				strings.Join(registry.SupportedHarnesses(a.kind), ", "))
 		}
 	}
 
@@ -355,20 +287,20 @@ func startArtifacts(env *Env, cmd *cobra.Command, flags *artifactFlags, kind str
 
 	box, err := run.toolbox()
 
-	return &artifactRun{gatewayRun: run, kind: kind, flags: flags, box: box}, err
+	return &artifactRun{gatewayRun: run, artifacts: a, flags: flags, box: box}, err
 }
 
-// recordsHosts is why `hep skills` changes nothing with other hosts.
-const recordsHosts = "hep skills records what it installs under the compiled --env hosts"
-
-// startArtifactChange is startArtifacts for a command that changes what is
-// installed.
-func startArtifactChange(env *Env, cmd *cobra.Command, flags *artifactFlags, kind string) (*artifactRun, error) {
-	if err := refuseOverrides(env, cmd, recordsHosts); err != nil {
+// startChange is start for a command that changes what is installed.
+func (a artifacts) startChange(env *Env, cmd *cobra.Command, flags *artifactFlags) (*artifactRun, error) {
+	if err := refuseOverrides(
+		env,
+		cmd,
+		"hep "+a.group+" records what it installs under the compiled --env hosts",
+	); err != nil {
 		return nil, err
 	}
 
-	s, err := startArtifacts(env, cmd, flags, kind)
+	s, err := a.start(env, cmd, flags)
 	if err != nil {
 		return nil, err
 	}
@@ -588,33 +520,7 @@ func (s *artifactRun) rows(entries []registry.Entry) ([]artifactRow, error) {
 	return rows, nil
 }
 
-// everyRow is what the workspace approved or hep installed, one kind after the
-// other.
-func (s *artifactRun) everyRow(ctx context.Context) ([]artifactRow, error) {
-	var all []artifactRow
-
-	for _, kind := range artifactKinds {
-		of := s.of(kind)
-
-		entries, err := of.approved(ctx)
-		if err != nil {
-			return nil, err
-		}
-
-		rows, err := of.rows(entries)
-		if err != nil {
-			return nil, err
-		}
-
-		all = append(all, rows...)
-	}
-
-	return all, nil
-}
-
 type artifactRowReport struct {
-	// Kind is skill or agent.
-	Kind string `json:"kind"`
 	Name string `json:"name"`
 	// Source is the repository, host/owner/repo.
 	Source      string `json:"source"`
@@ -629,10 +535,10 @@ type artifactRowReport struct {
 
 type artifactListReport struct {
 	Env     string              `json:"env"`
+	Kind    string              `json:"kind"`
 	Entries []artifactRowReport `json:"entries"`
 }
 
-// list prints the skills and the subagents.
 func (s *artifactRun) list(ctx context.Context) error {
 	if err := s.useStoredKey(); err != nil {
 		return err
@@ -642,18 +548,24 @@ func (s *artifactRun) list(ctx context.Context) error {
 		return err
 	}
 
-	rows, err := s.everyRow(ctx)
+	entries, err := s.approved(ctx)
+	if err != nil {
+		return err
+	}
+
+	rows, err := s.rows(entries)
 	if err != nil {
 		return err
 	}
 
 	if jsonOutput(s.cmd) {
-		report := artifactListReport{Env: s.profile.Name, Entries: make([]artifactRowReport, 0, len(rows))}
+		report := artifactListReport{
+			Env: s.profile.Name, Kind: s.kind, Entries: make([]artifactRowReport, 0, len(rows)),
+		}
 		for _, row := range rows {
 			report.Entries = append(report.Entries, artifactRowReport{
-				Kind: row.Kind, Name: row.Name, Source: row.Repo, Description: row.Description,
-				ApprovedVersion: row.Commit, InstalledVersion: row.version(), Tools: receiptHarnesses(row.installed),
-				State: row.state,
+				Name: row.Name, Source: row.Repo, Description: row.Description, ApprovedVersion: row.Commit,
+				InstalledVersion: row.version(), Tools: receiptHarnesses(row.installed), State: row.state,
 			})
 		}
 
@@ -662,10 +574,8 @@ func (s *artifactRun) list(ctx context.Context) error {
 
 	w := s.out()
 
-	for _, kind := range artifactKinds {
-		if !slices.ContainsFunc(rows, func(row artifactRow) bool { return row.Kind == kind }) {
-			fmt.Fprintln(w, s.nothingApproved(artifactNoun(kind)))
-		}
+	if len(rows) == 0 {
+		fmt.Fprintln(w, s.nothingApproved())
 	}
 
 	arrow := " -> "
@@ -688,8 +598,8 @@ func (s *artifactRun) list(ctx context.Context) error {
 			version += arrow + shortCommit(row.Commit)
 		}
 
-		line := fmt.Sprintf("%s %-*s  %-8s  %-*s  %s  %s", s.mark(row.state), names, row.Name,
-			artifactNoun(row.Kind), repos, row.Repo, version, artifactStates[row.state])
+		line := fmt.Sprintf("%s %-*s  %-*s  %s  %s", s.mark(row.state), names, row.Name, repos, row.Repo, version,
+			artifactStates[row.state])
 		if tools := row.tools(); tools != "" {
 			line += " in " + tools
 		}
@@ -697,16 +607,17 @@ func (s *artifactRun) list(ctx context.Context) error {
 		fmt.Fprintln(w, line)
 	}
 
-	fmt.Fprintln(w, "\n"+pluginSkillsNote)
+	if s.kind == registry.KindSkill {
+		fmt.Fprintln(w, "\n"+pluginSkillsNote)
+	}
 
 	return nil
 }
 
 const pluginSkillsNote = "hepos's own skills are not listed: they come with the hepos plugin (`hep install`)."
 
-// nothingApproved says so of noun, such as a skill.
-func (s *artifactRun) nothingApproved(noun string) string {
-	return "Your workspace has no approved " + noun + "s in " + registryName + " yet; approve some in " +
+func (s *artifactRun) nothingApproved() string {
+	return "Your workspace has no approved " + s.kind + "s in " + registryName + " yet; approve some in " +
 		s.profile.RegistryConsole + "."
 }
 
@@ -788,15 +699,15 @@ func (s *artifactRun) named(entries []registry.Entry, name string, i, n int) (re
 			labels[i] = e.Label()
 		}
 
-		return registry.Entry{}, exit.New(exit.Usage, "several sources have the "+s.noun()+" "+name+"; name one: "+
+		return registry.Entry{}, exit.New(exit.Usage, "several sources have the "+s.kind+" "+name+"; name one: "+
 			strings.Join(labels, ", "))
 	case refusal != nil:
 		return registry.Entry{}, refusal
 	case plugin:
 		return registry.Entry{}, errOwnSkill(name)
 	default:
-		return registry.Entry{}, exit.New(exit.NotFound, nth(i, n)+" is no "+s.noun()+" your workspace approved; "+
-			"`hep skills list --env "+s.profile.Name+"` shows them")
+		return registry.Entry{}, exit.New(exit.NotFound, nth(i, n)+" is no "+s.kind+" your workspace approved; `hep "+
+			s.group+" list --env "+s.profile.Name+"` shows them")
 	}
 }
 
@@ -850,16 +761,11 @@ func (s *artifactRun) update(ctx context.Context, names []string) error {
 		case i >= 0 && len(names) > 0:
 			return entries[i].Refusal
 		case len(names) > 0:
-			return exit.New(exit.NotFound, "your workspace no longer approves the "+s.noun()+" "+item.Name+
+			return exit.New(exit.NotFound, "your workspace no longer approves the "+s.kind+" "+item.Name+
 				"; nothing was changed")
 		default:
-			remove := "hep skills remove "
-			if s.kind == registry.KindAgent {
-				remove += "--subagent "
-			}
-
 			fmt.Fprintf(s.errOut(), "hep: your workspace no longer approves the %s %s; it stays as it is until "+
-				"`%s`\n", s.noun(), item.Name, remove+item.Name)
+				"`hep %s remove %s`\n", s.kind, item.Name, s.group, item.Name)
 		}
 	}
 
@@ -895,10 +801,10 @@ func (s *artifactRun) installedNamed(receipts []gateway.Package, names []string)
 
 		switch {
 		case len(matches) == 0:
-			return nil, exit.New(exit.NotFound, nth(i, len(names))+" is no "+s.noun()+" hep installed for --env "+
+			return nil, exit.New(exit.NotFound, nth(i, len(names))+" is no "+s.kind+" hep installed for --env "+
 				s.profile.Name)
 		case len(matches) > 1:
-			return nil, exit.New(exit.Usage, "several sources have the "+s.noun()+" "+name+"; name one: "+
+			return nil, exit.New(exit.Usage, "several sources have the "+s.kind+" "+name+"; name one: "+
 				matches[0].Label()+", "+matches[1].Label())
 		case !slices.ContainsFunc(wanted, matches[0].Same):
 			wanted = append(wanted, matches[0])
@@ -933,7 +839,7 @@ func (s *artifactRun) remove(ctx context.Context, names []string) error {
 
 	for _, item := range wanted {
 		if !slices.ContainsFunc(receipts, func(p gateway.Package) bool { return s.isEntry(p, item) && here(p) }) {
-			return exit.New(exit.NotFound, "hep did not install the "+s.noun()+" "+item.Name+" in "+
+			return exit.New(exit.NotFound, "hep did not install the "+s.kind+" "+item.Name+" in "+
 				strings.Join(harnessNames(targets), ", "))
 		}
 	}
@@ -945,13 +851,14 @@ func (s *artifactRun) remove(ctx context.Context, names []string) error {
 
 // isEntry reports whether p is a receipt of e in a tool.
 func (s *artifactRun) isEntry(p gateway.Package, e registry.Entry) bool {
-	return e.Same(s.entryOf(p))
+	return p.Kind == s.kind && e.Same(s.entryOf(p))
 }
 
 // browse is the list a person changes: ticking adds, unticking removes, and
 // what stays ticked is updated.
 func (s *artifactRun) browse(ctx context.Context) error {
-	if err := refuseOverrides(s.env, s.cmd, recordsHosts); err != nil {
+	if err := refuseOverrides(s.env, s.cmd, "hep "+s.group+" records what it installs under the compiled --env "+
+		"hosts"); err != nil {
 		return err
 	}
 
@@ -963,13 +870,18 @@ func (s *artifactRun) browse(ctx context.Context) error {
 		return err
 	}
 
-	rows, err := s.everyRow(ctx)
+	entries, err := s.approved(ctx)
+	if err != nil {
+		return err
+	}
+
+	rows, err := s.rows(entries)
 	if err != nil {
 		return err
 	}
 
 	if len(rows) == 0 {
-		return exit.New(exit.NotFound, s.nothingApproved("skills or subagent"))
+		return exit.New(exit.NotFound, s.nothingApproved())
 	}
 
 	picked, err := s.env.pick(ctx, s.errOut(), s.shelf(rows))
@@ -996,24 +908,14 @@ func (s *artifactRun) browse(ctx context.Context) error {
 		}
 	}
 
-	// Skills and subagents go to different tools.
-	for _, kind := range artifactKinds {
-		entries := slices.DeleteFunc(slices.Clone(added), func(e registry.Entry) bool { return e.Kind != kind })
-		if len(entries) == 0 {
-			continue
-		}
-
-		picks, err := s.of(kind).pickTools(ctx, entries)
+	if len(added) > 0 {
+		picks, err := s.pickTools(ctx, added)
 		if err != nil {
 			return err
 		}
 
 		change.picks = append(change.picks, picks...)
 	}
-
-	// Skills go first, also before an agent's update: an agent uses a skill that
-	// is there, but the skills CLI would write over one the agent just brought.
-	slices.SortStableFunc(change.picks, func(a, b artifactPick) int { return strings.Compare(b.Kind, a.Kind) })
 
 	if len(removed) > 0 {
 		change.remove = func(p gateway.Package) bool {
@@ -1033,22 +935,24 @@ func (s *artifactRun) browse(ctx context.Context) error {
 // shelf is the picker over rows.
 func (s *artifactRun) shelf(rows []artifactRow) *multiSelect {
 	m := &multiSelect{
-		title: "Skills and subagents your workspace approved (" + heposPlace(s.profile) + "):",
-		noun:  "skill or subagent", choices: make([]choice, len(rows)), allowNone: true, footer: pluginSkillsNote,
+		title: strings.ToUpper(s.kind[:1]) + s.kind[1:] + "s your workspace approved (" + heposPlace(s.profile) + "):",
+		noun:  s.kind, choices: make([]choice, len(rows)), allowNone: true,
+	}
+
+	if s.kind == registry.KindSkill {
+		m.footer = pluginSkillsNote
 	}
 
 	for i, row := range rows {
 		label := row.Name
 		if slices.ContainsFunc(
 			rows,
-			func(other artifactRow) bool {
-				return other.Kind == row.Kind && other.Name == row.Name && other.Repo != row.Repo
-			},
+			func(other artifactRow) bool { return other.Name == row.Name && other.Repo != row.Repo },
 		) {
 			label = row.Label()
 		}
 
-		state := fmt.Sprintf("%-8s  %s", artifactNoun(row.Kind), artifactStates[row.state])
+		state := artifactStates[row.state]
 		if tools := row.tools(); tools != "" {
 			state += " in " + tools
 		}
@@ -1062,8 +966,7 @@ func (s *artifactRun) shelf(rows []artifactRow) *multiSelect {
 	// Two of one name would overwrite each other.
 	m.refuse = func(i int) error {
 		for j, other := range rows {
-			if j != i && m.choices[j].ticked && other.Kind == rows[i].Kind &&
-				strings.EqualFold(other.Name, rows[i].Name) {
+			if j != i && m.choices[j].ticked && strings.EqualFold(other.Name, rows[i].Name) {
 				return errors.New("untick " + other.Label() + " first: both install to the same place")
 			}
 		}
@@ -1092,7 +995,7 @@ func (s *artifactRun) takes(d gateway.Detected) error {
 	}
 
 	if !registry.Supports(s.kind, d.ID) {
-		return exit.New(exit.Blocked, d.Name+" takes no "+s.noun()+"s from hep; these do: "+
+		return exit.New(exit.Blocked, d.Name+" takes no "+s.kind+"s from hep; these do: "+
 			strings.Join(registry.SupportedHarnesses(s.kind), ", "))
 	}
 
@@ -1194,7 +1097,7 @@ func (s *artifactRun) pickTools(ctx context.Context, entries []registry.Entry) (
 	}
 
 	if len(targets) == 0 {
-		return nil, exit.New(exit.NotFound, strings.Join(append([]string{"no tool that takes " + s.noun() +
+		return nil, exit.New(exit.NotFound, strings.Join(append([]string{"no tool that takes " + s.kind +
 			"s from hep is on PATH (" + strings.Join(registry.SupportedHarnesses(s.kind), ", ") + ")"}, off...), "\n"))
 	}
 
@@ -1319,7 +1222,7 @@ func (s *artifactRun) askTools(
 		return offer, nil
 	}
 
-	what := fmt.Sprintf("%d %ss", len(entries), s.noun())
+	what := fmt.Sprintf("%d %ss", len(entries), s.kind)
 	if len(entries) == 1 {
 		what = entries[0].Name
 	}
@@ -1357,8 +1260,8 @@ type artifactChange struct {
 }
 
 // plan plans agnthub's configuration and what installs where, and refuses what
-// hep cannot prove it owns. An entry of a kind and name the change first removes
-// is checked once that is gone (removed).
+// hep cannot prove it owns. An entry of a name the change first removes is
+// checked once that is gone (removed).
 func (s *artifactRun) plan(ctx context.Context, change artifactChange, removed bool) (
 	*gateway.InstallPlan, []registryAction, error,
 ) {
@@ -1386,7 +1289,7 @@ func (s *artifactRun) plan(ctx context.Context, change artifactChange, removed b
 	if change.remove != nil && !removed {
 		checked = slices.DeleteFunc(slices.Clone(actions), func(a registryAction) bool {
 			return slices.ContainsFunc(packages, func(p gateway.Package) bool {
-				return change.remove(p) && p.Kind == a.Kind && strings.EqualFold(p.Name, a.Name)
+				return change.remove(p) && strings.EqualFold(p.Name, a.Name)
 			})
 		})
 	}
@@ -1425,25 +1328,10 @@ func (s *artifactRun) apply(ctx context.Context, change artifactChange) error {
 		}
 	}
 
-	var freed []string
-
-	for _, removal := range removals {
-		if !removal.agent() {
-			continue
-		}
-
-		for _, receipt := range removal.Receipts {
-			freed = append(freed, receipt.Path)
-		}
-	}
-
-	for i := range actions {
-		actions[i].freed = freed
-	}
-
 	// What an agent brings along is known before the question, and in a dry run:
-	// only agnthub's own plan tells.
-	if err = s.planRequired(ctx, actions); err != nil {
+	// only agnthub's own plan tells. With removals, conflicts can go with them.
+	if err = s.planRequired(ctx, actions); err != nil &&
+		(change.remove == nil || exit.CodeOf(err) != exit.Conflict) {
 		return err
 	}
 
@@ -1558,7 +1446,7 @@ func (s *artifactRun) announce(actions []registryAction, removals []registryRemo
 	w := s.errOut()
 
 	for _, removal := range removals {
-		fmt.Fprintf(w, "- %s %s out of %s\n", artifactNoun(removal.Kind), removal.Name,
+		fmt.Fprintf(w, "- %s %s out of %s\n", removal.Kind, removal.Name,
 			strings.Join(harnessNames(receiptHarnesses(removal.Receipts)), ", "))
 	}
 
@@ -1567,7 +1455,7 @@ func (s *artifactRun) announce(actions []registryAction, removals []registryRemo
 			continue
 		}
 
-		fmt.Fprintf(w, "%s %s %s (%s) for %s\n", s.mark(a.state()), artifactNoun(a.Kind), a.Name, shortCommit(a.Commit),
+		fmt.Fprintf(w, "%s %s %s (%s) for %s\n", s.mark(a.state()), a.Kind, a.Name, shortCommit(a.Commit),
 			strings.Join(harnessNames(a.Harnesses), ", "))
 
 		if a.Current {
@@ -1722,7 +1610,7 @@ func (s *artifactRun) report(plan *gateway.InstallPlan, actions []registryAction
 	}
 
 	if len(actions) == 0 && result == nil {
-		fmt.Fprintln(w, "hep installed no "+s.noun()+"s for --env "+s.profile.Name+" that it can update.")
+		fmt.Fprintln(w, "hep installed no "+s.kind+"s for --env "+s.profile.Name+" that it can update.")
 	}
 
 	done := false

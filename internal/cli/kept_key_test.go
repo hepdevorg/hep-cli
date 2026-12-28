@@ -130,7 +130,7 @@ func TestUninstallKeyBesideOtherTools(t *testing.T) {
 	}
 }
 
-// TestUninstallRegistryKeyStays: the key given to hep skills is
+// TestUninstallRegistryKeyStays: the key given to hep skills or hep subagent is
 // named too.
 func TestUninstallRegistryKeyStays(t *testing.T) {
 	t.Parallel()
