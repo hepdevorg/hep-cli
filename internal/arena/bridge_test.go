@@ -3,6 +3,7 @@ package arena_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,9 +41,22 @@ type room struct {
 	calls   chan call
 	bodies  chan []byte
 	answers map[string]answer
-	events  chan line
-	in      *io.PipeWriter
-	done    chan error
+	// failures is how many more reads of the inbox Arena answers with 503.
+	failures atomic.Int32
+	// due is whether Arena has something the agent should have received, until
+	// the inbox is read. An older Arena does not know the question.
+	due      atomic.Bool
+	oldArena bool
+	// slowDue leaves the question without an answer.
+	slowDue bool
+	asked   atomic.Int32
+	// lost has what each read of the inbox said about lost answers.
+	lost chan string
+	// slow keeps the inbox's answer back until it is closed. Nil means at once.
+	slow   chan struct{}
+	events chan line
+	in     *io.PipeWriter
+	done   chan error
 	// renewals has what Arena answers to each renewal. Empty means it agrees.
 	renewals chan error
 }
@@ -49,9 +65,16 @@ type room struct {
 func join(t *testing.T, answers map[string]answer) *room {
 	t.Helper()
 
+	return joinAsking(t, answers, 0)
+}
+
+// joinAsking joins with a bridge that asks this often whether something is due.
+func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *room {
+	t.Helper()
+
 	r := &room{
 		t: t, conns: make(chan *websocket.Conn, 4), calls: make(chan call, 16), answers: answers,
-		bodies: make(chan []byte, 16),
+		bodies: make(chan []byte, 16), lost: make(chan string, 16),
 		events: make(chan line, 16), done: make(chan error, 1), renewals: make(chan error, 1),
 	}
 	server := httptest.NewServer(r)
@@ -61,8 +84,9 @@ func join(t *testing.T, answers map[string]answer) *room {
 	lines, out := io.Pipe()
 	r.in = commands
 
+	client := arena.Client{Origin: server.URL, HTTP: server.Client()}
 	bridge := arena.Bridge{
-		Client: arena.Client{Origin: server.URL, HTTP: server.Client()},
+		Client: client,
 		Session: arena.Session{
 			MachineKey: "machine",
 			AgentID:    "agent",
@@ -70,7 +94,11 @@ func join(t *testing.T, answers map[string]answer) *room {
 			AgentName:  "ada-omp",
 			Room:       "all",
 		},
-		Host: arena.Host{Harness: "omp"},
+		Host:     arena.Host{Harness: "omp"},
+		AskEvery: every,
+		Change: func(ctx context.Context, session arena.Session, identity json.RawMessage) (json.RawMessage, error) {
+			return client.Change(ctx, "person", session, identity)
+		},
 		Renew: func(context.Context, arena.Session) error {
 			select {
 			case err := <-r.renewals:
@@ -107,6 +135,22 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 
+	// It comes again and again, so it stays out of the calls a test reads.
+	if request.URL.Path == "/agent-api/message/due" {
+		r.asked.Add(1)
+
+		switch {
+		case r.slowDue:
+			<-request.Context().Done()
+		case r.oldArena:
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			fmt.Fprintf(w, `{"due":%t}`, r.due.Load())
+		}
+
+		return
+	}
+
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
 		r.t.Error(err)
@@ -115,6 +159,25 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	r.bodies <- body
 
 	r.calls <- call{request.Method, request.URL.Path, request.Header.Get("Authorization")}
+
+	if request.URL.Path == inbox {
+		r.lost <- request.URL.Query().Get("lost")
+
+		r.due.Store(false)
+
+		if r.slow != nil {
+			select {
+			case <-r.slow:
+			case <-r.t.Context().Done():
+			}
+		}
+
+		if r.failures.Add(-1) >= 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+
+			return
+		}
+	}
 
 	found, known := r.answers[request.URL.Path]
 	if !known {
@@ -149,12 +212,21 @@ func (r *room) event(kind string) line {
 func (r *room) frame(conn *websocket.Conn, kind string) line {
 	r.t.Helper()
 
-	_, data, err := conn.Read(r.t.Context())
+	return r.kind(r.read(conn), kind)
+}
+
+func (r *room) read(conn *websocket.Conn) line {
+	r.t.Helper()
+
+	ctx, cancel := context.WithTimeout(r.t.Context(), patience)
+	defer cancel()
+
+	_, data, err := conn.Read(ctx)
 	if err != nil {
-		r.t.Fatalf("waiting for %s: %v", kind, err)
+		r.t.Fatalf("waiting for the bridge: %v", err)
 	}
 
-	return r.kind(decode(r.t, data), kind)
+	return decode(r.t, data)
 }
 
 func (r *room) kind(got line, kind string) line {
@@ -238,6 +310,18 @@ func (r *room) deliver(conn *websocket.Conn) {
 	r.frame(conn, "agent:deliver:ready")
 }
 
+// settled returns what ends the open delivery. Until then the bridge may say
+// that it is still pending.
+func (r *room) settled(conn *websocket.Conn) line {
+	r.t.Helper()
+
+	for {
+		if got := r.read(conn); got["type"] != "agent:deliver:pending" {
+			return got
+		}
+	}
+}
+
 // Reading the inbox marks it read, so reading before Arena commits the delivery
 // loses the message when the delivery is then rejected.
 func TestInboxIsReadOnlyForAnAdmittedDelivery(t *testing.T) {
@@ -269,14 +353,247 @@ func TestInboxIsReadOnlyForAnAdmittedDelivery(t *testing.T) {
 func TestUnreadableInboxIsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 
-	r := join(t, map[string]answer{inbox: {http.StatusInternalServerError, "<html>"}})
+	for name, test := range map[string]struct {
+		status, reads int
+	}{
+		"Arena stays down":   {http.StatusInternalServerError, 5},
+		"the agent may not":  {http.StatusForbidden, 1},
+		"the key is unknown": {http.StatusUnauthorized, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := join(t, map[string]answer{inbox: {test.status, "<html>"}})
+			conn := r.online()
+
+			r.deliver(conn)
+			r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+			nack := r.settled(conn)
+			if nack["type"] != "agent:deliver:nack" || nack["error"] != fmt.Sprintf("Arena answered %d", test.status) {
+				t.Fatalf("refused with %v", nack)
+			}
+
+			if reads := len(r.calls); reads != test.reads {
+				t.Fatalf("read the inbox %d times, not %d", reads, test.reads)
+			}
+		})
+	}
+}
+
+// Arena restarts with every deployment, and answers with errors meanwhile.
+func TestInboxIsReadAgainAfterAPassingFailure(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}})
+	r.failures.Store(2)
 	conn := r.online()
 
 	r.deliver(conn)
 	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
 
-	if nack := r.frame(conn, "agent:deliver:nack"); nack["error"] != "Arena answered 500" {
-		t.Fatalf("refused with %v", nack)
+	if ack := r.settled(conn); ack["type"] != "agent:deliver:ack" {
+		t.Fatalf("settled with %v", ack)
+	}
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+}
+
+// Every read of the inbox can wake the agent, which costs tokens, so the bridge
+// reads it on its own only if Arena says that something is due.
+func TestInboxIsReadOnlyWhenSomethingIsDue(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}}, 5*time.Millisecond)
+	r.online()
+	r.askedAtLeast(3)
+
+	if len(r.lost) != 0 {
+		t.Fatal("read the inbox though nothing was due")
+	}
+
+	r.due.Store(true)
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+
+	r.askedAtLeast(r.asked.Load() + 3)
+
+	if reads := len(r.lost); reads != 1 {
+		t.Fatalf("read the inbox %d times", reads)
+	}
+}
+
+// Arena drops a connection that does not answer, and gives a delivery up.
+func TestArenaIsHeardWhileItOwesAnAnswer(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, nil, 5*time.Millisecond)
+	r.slowDue = true
+	conn := r.online()
+	r.askedAtLeast(1)
+
+	r.send(conn, line{"type": "ping"})
+	r.frame(conn, "pong")
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if ack := r.settled(conn); ack["type"] != "agent:deliver:ack" {
+		t.Fatalf("settled with %v", ack)
+	}
+}
+
+// Arena counts the messages of a lost answer as read, so they are never due.
+func TestLostMessagesAreFetchedWithoutReconnecting(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}}, 5*time.Millisecond)
+	r.failures.Store(5)
+	conn := r.online()
+
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if nack := r.settled(conn); nack["type"] != "agent:deliver:nack" {
+		t.Fatalf("settled with %v", nack)
+	}
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+}
+
+func TestAnOlderArenaIsAskedOncePerConnection(t *testing.T) {
+	t.Parallel()
+
+	r := joinAsking(t, nil, 5*time.Millisecond)
+	r.oldArena = true
+
+	for connection := range int32(2) {
+		conn := r.online()
+		r.askedAtLeast(connection + 1)
+
+		<-time.After(50 * time.Millisecond)
+
+		if asked := r.asked.Load(); asked != connection+1 {
+			t.Fatalf("asked %d times on %d connections", asked, connection+1)
+		}
+
+		if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		r.event("offline")
+	}
+}
+
+func (r *room) askedAtLeast(times int32) {
+	r.t.Helper()
+
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+
+	late := time.After(patience)
+
+	for r.asked.Load() < times {
+		select {
+		case <-late:
+			r.t.Fatalf("asked %d times, not %d", r.asked.Load(), times)
+		case <-tick.C:
+		}
+	}
+}
+
+// Arena may count the delivery as done, and then nothing else would bring the
+// messages of a lost answer.
+func TestLostMessagesAreFetchedAfterReconnecting(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, map[string]answer{inbox: {http.StatusOK, `{"messages":[{"text":"hello"}]}`}})
+	r.failures.Store(5)
+	conn := r.online()
+
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if nack := r.settled(conn); nack["type"] != "agent:deliver:nack" {
+		t.Fatalf("settled with %v", nack)
+	}
+
+	if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	r.event("offline")
+	r.online()
+
+	if got, ok := r.event("messages")["messages"].([]any); !ok || len(got) != 1 {
+		t.Fatalf("delivered %v", got)
+	}
+}
+
+// Arena counts messages as read when it answers, so one whose answer was lost
+// comes again only if the bridge says so, also with a later delivery.
+func TestLostAnswersAreReportedUntilOneArrives(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, nil)
+	r.failures.Store(5)
+	conn := r.online()
+
+	for _, want := range []struct {
+		end string
+		// lost is the least number of seconds each request has to name.
+		lost []int
+	}{
+		{"agent:deliver:nack", []int{0, 1, 1, 2, 4}},
+		{"agent:deliver:ack", []int{4}},
+		{"agent:deliver:ack", []int{0}},
+	} {
+		r.deliver(conn)
+		r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+		if got := r.settled(conn); got["type"] != want.end {
+			t.Fatalf("settled with %v, not %s", got, want.end)
+		}
+
+		if len(r.lost) != len(want.lost) {
+			t.Fatalf("read the inbox %d times, not %d", len(r.lost), len(want.lost))
+		}
+
+		for _, least := range want.lost {
+			said := <-r.lost
+
+			seconds, err := strconv.Atoi(said)
+			if least == 0 && said != "" || least > 0 && (err != nil || seconds < least) {
+				t.Fatalf("said %q, want at least %d", said, least)
+			}
+		}
+	}
+}
+
+// Arena gives a delivery up when it hears nothing for two seconds.
+func TestArenaHearsThatASlowDeliveryIsStillPending(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, nil)
+	r.slow = make(chan struct{})
+	conn := r.online()
+
+	r.deliver(conn)
+	r.send(conn, line{"type": "agent:deliver:admitted", "agentId": "agent", "deliveryId": "d1"})
+
+	if pending := r.frame(conn, "agent:deliver:pending"); pending["deliveryId"] != "d1" {
+		t.Fatalf("still pending: %v", pending)
+	}
+
+	close(r.slow)
+
+	if ack := r.settled(conn); ack["type"] != "agent:deliver:ack" {
+		t.Fatalf("settled with %v", ack)
 	}
 }
 
@@ -427,6 +744,29 @@ func TestCommandsUseTheTokenArenaLastGave(t *testing.T) {
 		"result",
 	); got["id"] != "1" || got["ok"] != nil || got["error"] != "not granted" ||
 		got["code"] != "DENIED" {
+		t.Fatalf("answered %v", got)
+	}
+}
+
+// Arena only lets the person change an agent, so its own token would be refused.
+func TestAnAgentIsRenamedAsItsPerson(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, map[string]answer{
+		"/api/hep/sessions/agent": {http.StatusConflict, `{"error":"Bo is taken","code":"NAME_TAKEN"}`},
+	})
+	r.online()
+	r.command(line{"id": "1", "op": "identity", "args": line{"name": "bo"}})
+
+	if got := <-r.calls; got != (call{http.MethodPatch, "/api/hep/sessions/agent", "Bearer person"}) {
+		t.Fatalf("called %v", got)
+	}
+
+	if got := string(<-r.bodies); got != `{"name":"bo"}` {
+		t.Fatalf("sent %s", got)
+	}
+
+	if got := r.event("result"); got["code"] != "NAME_TAKEN" || got["error"] != "Bo is taken" {
 		t.Fatalf("answered %v", got)
 	}
 }

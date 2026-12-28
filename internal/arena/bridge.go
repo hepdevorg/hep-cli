@@ -2,11 +2,13 @@ package arena
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +29,14 @@ const (
 	minBackoff = time.Second
 	maxBackoff = 30 * time.Second
 	leaveGrace = 5 * time.Second
+	// Together the pauses last about four seconds. Arena delivers again after
+	// a longer failure.
+	firstPause = 250 * time.Millisecond
+	lastPause  = 2 * time.Second
+	// stillPending is well within the two seconds after which Arena gives a
+	// silent delivery up.
+	stillPending = time.Second
+	askEvery     = 2 * time.Minute
 	// renewEvery leaves room for one failure in the two hours Arena grants.
 	renewEvery = time.Hour
 )
@@ -64,9 +74,13 @@ type Bridge struct {
 	Session   Session
 	Host      Host
 	Workspace string
+	// AskEvery is how often Arena is asked whether a message should have arrived. Zero means every two minutes.
+	AskEvery time.Duration
 	// Renew extends the session's access as its person. It returns
 	// ErrAccessEnded when they no longer have any.
 	Renew func(context.Context, Session) error
+	// Change gives the agent another name or picture as its person.
+	Change func(context.Context, Session, json.RawMessage) (json.RawMessage, error)
 
 	out   io.Writer
 	files string
@@ -74,6 +88,15 @@ type Bridge struct {
 	conn  atomic.Pointer[websocket.Conn]
 	// doing is what the harness last said that the session does.
 	doing atomic.Pointer[string]
+	// lostSince is when the first request for the inbox started whose answer was
+	// lost, or zero. Only the goroutine that reads the connection touches it.
+	lostSince time.Time
+}
+
+// inbox is everything the agent has not read.
+type inbox struct {
+	Messages     []json.RawMessage `json:"messages"`
+	Coordination []json.RawMessage `json:"coordination"`
 }
 
 // event is one line the harness reads.
@@ -248,23 +271,51 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 	// Only this goroutine touches the map.
 	pending := map[string]frame{}
 
+	reading, finished := context.WithCancel(ctx)
+	defer finished()
+
+	frames := readFrames(reading, conn)
+
+	// Nothing is due before Arena knows the session.
+	var due <-chan bool
+
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			return ready, fmt.Errorf("read from Arena: %w", err)
+		var got incoming
+
+		select {
+		case <-ctx.Done():
+			return ready, context.Cause(ctx)
+		case isDue := <-due:
+			// Arena counts the messages of a lost answer as read, not as due.
+			if isDue || !b.lostSince.IsZero() {
+				b.fetch(ctx)
+			}
+
+			continue
+		case got = <-frames:
+		}
+
+		if got.err != nil {
+			return ready, fmt.Errorf("read from Arena: %w", got.err)
 		}
 
 		var in frame
-		if sonic.ConfigStd.Unmarshal(data, &in) != nil {
+		if sonic.ConfigStd.Unmarshal(got.data, &in) != nil {
 			continue
 		}
 
 		if in.Type == "ready:ack" {
 			ready = true
+			due = b.askDue(reading)
 
 			b.emit(event{Type: "online"})
 			// Arena forgot it with the last connection.
 			b.tellActivity(ctx)
+
+			// Arena may count the delivery of a lost answer as done.
+			if !b.lostSince.IsZero() {
+				b.fetch(ctx)
+			}
 
 			continue
 		}
@@ -272,6 +323,85 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 		if err = b.handle(ctx, conn, in, pending, stop); err != nil {
 			return ready, err
 		}
+	}
+}
+
+type incoming struct {
+	data []byte
+	err  error
+}
+
+// readFrames hands on what Arena sends, and last the error that ended it.
+func readFrames(ctx context.Context, conn *websocket.Conn) <-chan incoming {
+	frames := make(chan incoming)
+
+	go func() {
+		for {
+			_, data, err := conn.Read(ctx)
+
+			select {
+			case <-ctx.Done():
+				return
+			case frames <- incoming{data, err}:
+			}
+
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	return frames
+}
+
+// askDue asks Arena from time to time whether a message should have arrived, in
+// case its word about one was lost. It passes on every answer. Arena decides
+// what is due, because every message handed to the harness can wake the agent.
+// It asks beside the connection, which has to be answered meanwhile.
+func (b *Bridge) askDue(ctx context.Context) <-chan bool {
+	answers := make(chan bool)
+
+	go func() {
+		ticker := time.NewTicker(cmp.Or(b.AskEvery, askEvery))
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+
+			var answer struct {
+				Due bool `json:"due"`
+			}
+
+			data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, "/agent-api/message/due", nil)
+			if refused := (*APIError)(nil); errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+				// This Arena is too old to be asked.
+				return
+			}
+
+			// Any other failure can wait for the next time.
+			if err != nil || sonic.ConfigStd.Unmarshal(data, &answer) != nil {
+				continue
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case answers <- answer.Due:
+			}
+		}
+	}()
+
+	return answers
+}
+
+// fetch hands on what the agent has not read, without a delivery from Arena.
+func (b *Bridge) fetch(ctx context.Context) {
+	if unread, err := b.readInbox(ctx); err == nil {
+		b.hand(unread, false)
 	}
 }
 
@@ -345,15 +475,10 @@ func (b *Bridge) handle(
 
 // receive hands the harness everything unread, then settles the delivery.
 func (b *Bridge) receive(ctx context.Context, conn *websocket.Conn, delivery frame) error {
-	var inbox struct {
-		Messages     []json.RawMessage `json:"messages"`
-		Coordination []json.RawMessage `json:"coordination"`
-	}
+	settle := b.keepPending(ctx, conn, delivery)
+	unread, err := b.readInbox(ctx)
 
-	data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, "/agent-api/message/check", nil)
-	if err == nil {
-		err = sonic.ConfigStd.Unmarshal(data, &inbox)
-	}
+	settle()
 
 	if err != nil {
 		failed := reply(delivery, "agent:deliver:nack")
@@ -362,13 +487,101 @@ func (b *Bridge) receive(ctx context.Context, conn *websocket.Conn, delivery fra
 		return write(ctx, conn, failed)
 	}
 
-	if len(inbox.Messages)+len(inbox.Coordination) > 0 {
-		b.emit(event{
-			Type: "messages", Mentioned: delivery.Mentioned, Messages: inbox.Messages, Notices: inbox.Coordination,
-		})
-	}
+	b.hand(unread, delivery.Mentioned)
 
 	return write(ctx, conn, reply(delivery, "agent:deliver:ack"))
+}
+
+func (b *Bridge) hand(unread inbox, mentioned bool) {
+	if len(unread.Messages)+len(unread.Coordination) > 0 {
+		b.emit(event{
+			Type: "messages", Mentioned: mentioned, Messages: unread.Messages, Notices: unread.Coordination,
+		})
+	}
+}
+
+// readInbox tries again while Arena restarts, as it does with every deployment.
+func (b *Bridge) readInbox(ctx context.Context) (inbox, error) {
+	for pause := firstPause; ; pause *= 2 {
+		unread, answered, err := b.checkInbox(ctx)
+		if answered || pause > lastPause {
+			return unread, err
+		}
+
+		select {
+		case <-ctx.Done():
+			return inbox{}, err
+		case <-time.After(pause):
+		}
+	}
+}
+
+// checkInbox asks once. Arena marks what it hands out as read before its answer
+// arrives, so after a lost answer the next request says for how long answers
+// have been lost, and Arena hands out again what it did since then.
+func (b *Bridge) checkInbox(ctx context.Context) (unread inbox, answered bool, err error) {
+	path := "/agent-api/message/check"
+	if !b.lostSince.IsZero() {
+		path += fmt.Sprintf("?lost=%.0f", math.Ceil(time.Since(b.lostSince).Seconds()))
+	}
+
+	// Without the monotonic clock, which stops while a computer sleeps.
+	started := time.Now().Round(0)
+	data, err := b.Client.agent(ctx, b.credentials(), http.MethodGet, path, nil)
+
+	if refused := (*APIError)(nil); errors.As(err, &refused) && refused.Status < http.StatusInternalServerError {
+		return inbox{}, true, err
+	}
+
+	if err == nil {
+		err = sonic.ConfigStd.Unmarshal(data, &unread)
+	}
+
+	if err != nil {
+		if b.lostSince.IsZero() {
+			b.lostSince = started
+		}
+
+		return inbox{}, false, err
+	}
+
+	b.lostSince = time.Time{}
+
+	return unread, true, nil
+}
+
+// keepPending tells Arena that the delivery is still being worked on, until the
+// returned function is called.
+func (b *Bridge) keepPending(ctx context.Context, conn *websocket.Conn, delivery frame) (settle func()) {
+	if delivery.DeliveryID == "" {
+		return func() {}
+	}
+
+	settled, finished := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		defer close(finished)
+
+		ticker := time.NewTicker(stillPending)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-settled:
+				return
+			case <-ticker.C:
+				// The reader notices a lost connection.
+				if write(ctx, conn, reply(delivery, "agent:deliver:pending")) != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	return func() {
+		close(settled)
+		<-finished
+	}
 }
 
 // serveCommands answers the harness until it closes its end, which leaves.
@@ -425,6 +638,8 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 		return b.publish(ctx, c.Args)
 	case "document":
 		return b.document(ctx, c.Args)
+	case "identity":
+		return b.Change(ctx, b.Session, c.Args)
 	}
 
 	op, known := operations[c.Op]
