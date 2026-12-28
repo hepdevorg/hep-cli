@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 
 	"github.com/bytedance/sonic"
@@ -80,6 +81,14 @@ func NewDesk(commands io.Writer) *Desk {
 	}
 }
 
+// Left tells everyone who asks that the session is in no room, and why.
+func (d *Desk) Left(reason string) {
+	select {
+	case d.events <- event{Type: "left", Reason: reason}:
+	case <-d.done:
+	}
+}
+
 // Write takes one event of the Bridge.
 func (d *Desk) Write(line []byte) (int, error) {
 	var got event
@@ -100,6 +109,7 @@ type state struct {
 	about   Reply
 	kept    Reply
 	waiting *request
+	joining []request // who asked about the session before it was in the room
 	calls   map[string]request
 	left    string
 }
@@ -167,9 +177,7 @@ func newest(kept []json.RawMessage) []json.RawMessage {
 func (s *state) answer(asked request) {
 	switch {
 	case asked.Op == "about":
-		about := s.about
-		about.Left = s.left
-		asked.reply <- about
+		s.joining = append(s.joining, asked)
 	case asked.Op == "take":
 		asked.reply <- s.take()
 	case asked.Op == "wait":
@@ -196,8 +204,19 @@ func (s *state) take() Reply {
 	return taken
 }
 
-// serve ends the wait when there is something to tell.
+// serve answers those for whom there is something to tell now.
 func (s *state) serve() {
+	if s.about.Agent != "" || s.left != "" {
+		about := s.about
+		about.Left = s.left
+
+		for _, asked := range s.joining {
+			asked.reply <- about
+		}
+
+		s.joining = nil
+	}
+
 	if s.waiting == nil || s.left == "" && len(s.kept.Messages)+len(s.kept.Notices) == 0 {
 		return
 	}
@@ -211,6 +230,8 @@ func (s *state) forget(id int) {
 	if s.waiting != nil && s.waiting.id == id {
 		s.waiting = nil
 	}
+
+	s.joining = slices.DeleteFunc(s.joining, func(asked request) bool { return asked.id == id })
 
 	delete(s.calls, strconv.Itoa(id))
 }
