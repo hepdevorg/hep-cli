@@ -20,13 +20,12 @@ func peer(socket int) (uid int, err error) {
 }
 
 // Memory is how many bytes of memory the process has, 0 when that is unknown.
-func Memory(pid int) int64 {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func Memory(ctx context.Context, pid int) int64 {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).
-		Output()
-		//nolint:gosec // G204: a number.
+	//nolint:gosec // G204: a number.
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return 0
 	}

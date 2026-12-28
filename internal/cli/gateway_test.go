@@ -224,10 +224,23 @@ func (l loopbackOnly) RoundTrip(r *http.Request) (*http.Response, error) {
 	return l.base.RoundTrip(r)
 }
 
+// newHome is a home without links in its path. macOS's temporary directory is
+// behind one, and hep records and compares resolved paths.
+func newHome(t *testing.T) string {
+	t.Helper()
+
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return home
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
-	f := &fixture{t: t, home: t.TempDir()}
+	f := &fixture{t: t, home: newHome(t)}
 	f.ring = memRing{secrets: map[string]string{}, get: func(user string) {
 		if f.onRingGet != nil {
 			f.onRingGet(user)

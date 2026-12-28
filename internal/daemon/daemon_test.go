@@ -142,5 +142,6 @@ func TestMain(m *testing.M) {
 
 	os.Stdout.WriteString("+") //nolint:errcheck,forbidigo,gosec // The parent waits for it.
 
-	select {}
+	// Not an empty select: without cgo the runtime takes that for a deadlock.
+	<-time.After(time.Hour)
 }

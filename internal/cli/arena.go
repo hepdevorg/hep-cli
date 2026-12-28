@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,7 +29,11 @@ type arenaHarness struct {
 }
 
 var arenaHarnesses = map[string]arenaHarness{
-	"omp": {name: "omp", program: "omp", join: map[string]string{"prod": "/hep-join", "qa": "/hep-qa-join"}},
+	"omp": {
+		name:    "omp",
+		program: "omp",
+		join:    map[string]string{"prod": "/hep-arena join", "qa": "/hep-qa-arena join"},
+	},
 }
 
 type arenaOptions struct {
@@ -88,7 +93,7 @@ func arenaJoinCommand(env *Env) *cobra.Command {
 		Short: "Start a session here that joins a room",
 		Long: "Start a coding harness in this folder and join a hepos Arena room as your agent. Arguments after " +
 			"`--` go to the harness, so `hep alpha arena join -- --continue` joins with your last session here.\n\n" +
-			"To join from a session that is already open, type /hep-join in it (/hep-qa-join on QA).",
+			"To join from a session that is already open, type /hep-arena join in it (/hep-qa-arena join on QA).",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 && cmd.ArgsLenAtDash() != 0 {
 				return exit.New(exit.Usage, "put arguments for the harness after --; name a room with --room")
@@ -189,13 +194,30 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 
 	host := arena.Host{Harness: harness.name, Name: hostname, OS: runtime.GOOS, Version: buildInfo(env).Version}
 	bridge := arena.Bridge{Client: arena.Client{Origin: run.profile.Arena, HTTP: &client}, Host: host}
-	bridge.Renew = func(ctx context.Context, session arena.Session) error {
-		err := asPerson(ctx, run, func(minted *gateway.Minted) error {
+	// The session belongs to the person and the workspace that it joined with.
+	asJoined := func(ctx context.Context, do func(accessToken string) error) error {
+		return asPerson(ctx, run, func(minted *gateway.Minted) error {
 			if minted.Session.Workspace != bridge.Workspace {
 				return gateway.ErrSignInChanged
 			}
 
-			return bridge.Client.Renew(ctx, minted.Access.Token, session)
+			return do(minted.Access.Token)
+		})
+	}
+	bridge.Change = func(
+		ctx context.Context, session arena.Session, identity json.RawMessage,
+	) (changed json.RawMessage, err error) {
+		err = asJoined(ctx, func(accessToken string) (err error) {
+			changed, err = bridge.Client.Change(ctx, accessToken, session, identity)
+
+			return err
+		})
+
+		return changed, err
+	}
+	bridge.Renew = func(ctx context.Context, session arena.Session) error {
+		err := asJoined(ctx, func(accessToken string) error {
+			return bridge.Client.Renew(ctx, accessToken, session)
 		})
 		if code := exit.CodeOf(err); code == exit.Auth || code == exit.NotFound {
 			return fmt.Errorf("%w: %w", arena.ErrAccessEnded, err)

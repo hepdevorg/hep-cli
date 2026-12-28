@@ -3,6 +3,9 @@ package cli_test
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +63,10 @@ func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+string(body))
+
+		if r.Method == http.MethodPatch && r.URL.Path == "/api/hep/sessions/agent" {
+			return approvalsAuthReply(http.StatusConflict, `{"error":"bo is taken","code":"NAME_TAKEN"}`), nil
+		}
 
 		return approvalsAuthReply(f.status, f.answer), nil
 	}
@@ -144,6 +151,63 @@ func TestArenaConnectVerifiesWorkspaceBeforeJoining(t *testing.T) {
 			strings.Contains(got, "fixture-") {
 			t.Fatalf("unexpected join event: %s", got)
 		}
+	}
+}
+
+// RoundTrip fails the test when the rename doesn't carry the person's token.
+func TestArenaConnectRenamesTheAgentAsThePerson(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	f.answer = `{"machineKey":"fixture-machine","agentToken":"fixture-agent","agentId":"agent",` +
+		`"agentName":"ada","room":"design"}`
+	f.input = `{"id":"1","op":"identity","args":{"name":"bo","scopes":"all"}}` + "\n"
+
+	got := f.run(exit.OK, "alpha", "arena", "connect", "--session=s", "--room=design")
+
+	if last := f.calls[len(f.calls)-1]; last != `PATCH /api/hep/sessions/agent {"name":"bo"}` {
+		t.Fatalf("sent %s", last)
+	}
+
+	if !strings.Contains(got, `"code":"NAME_TAKEN"`) || !strings.Contains(got, `"error":"bo is taken"`) {
+		t.Fatalf("the harness didn't learn why: %s", got)
+	}
+}
+
+// The plugin owns this command's name and form. omp sends one it doesn't know to the model as text.
+func TestArenaJoinStartsOmpWithThePluginsCommand(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	bin := t.TempDir()
+	omp := filepath.Join(bin, "omp")
+
+	// Any program will do, because nothing is started.
+	if err := os.Symlink("/bin/sh", omp); err != nil {
+		t.Fatal(err)
+	}
+
+	var started []string
+
+	f.env.Source["PATH"] = bin
+	f.env.Exec = func(path string, argv []string) error {
+		started = append([]string{path}, argv...)
+
+		return nil
+	}
+
+	f.run(exit.OK, "alpha", "arena", "join", "--room=design", "--name=ada", "--", "--continue")
+
+	if want := []string{
+		omp,
+		"omp",
+		"/hep-qa-arena join design --name ada",
+		"--continue",
+	}; !slices.Equal(
+		started,
+		want,
+	) {
+		t.Fatalf("started %q, want %q", started, want)
 	}
 }
 
