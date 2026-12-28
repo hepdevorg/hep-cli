@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"strconv"
 	"strings"
@@ -19,7 +20,7 @@ func peer(socket int) (uid int, err error) {
 }
 
 // Memory is how many bytes of memory the process has, 0 when that is unknown.
-func Memory(pid int) int64 {
+func Memory(_ context.Context, pid int) int64 {
 	body, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/statm")
 	if err != nil {
 		return 0

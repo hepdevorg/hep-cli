@@ -863,8 +863,12 @@ func TestHistoryBackgroundObeysWhileItReads(t *testing.T) {
 	m.program.Wait = 1
 	m.save()
 
+	// Many steps of the reader, which stores what it has every 200 ms, on a fast
+	// computer too.
+	const messages = 30000
+
 	lines := []string{header("s1", "/src/client")}
-	for i := range 3000 {
+	for i := range messages {
 		lines = append(lines, person(fmt.Sprintf("b%d", i), fmt.Sprintf("durian number %d", i)))
 	}
 
@@ -873,7 +877,7 @@ func TestHistoryBackgroundObeysWhileItReads(t *testing.T) {
 	m.find("durian")
 	eventually(t, "it reads the client's conversation", func() bool { return m.status().Person > 5 })
 
-	if s := m.status(); s.Person >= 3000 {
+	if s := m.status(); s.Person >= messages {
 		t.Fatal("everything is read already, so this shows nothing")
 	}
 
