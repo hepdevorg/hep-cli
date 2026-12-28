@@ -133,6 +133,33 @@ var brainImportSaid = map[string]string{
 	importRepo:     "the committed Markdown of a repository (--as repo)",
 }
 
+// brainCheckout is the Git checkout source is in: source itself or a directory
+// above it; "" for none. A parent hep cannot look into is an error, not a no.
+func brainCheckout(source string) (root string, itself bool, err error) {
+	dir, err := filepath.Abs(source)
+	if err != nil {
+		return "", false, err
+	}
+
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return "", false, err
+	}
+
+	for itself = true; ; itself = false {
+		_, err = os.Lstat(filepath.Join(dir, ".git"))
+		if !errors.Is(err, fs.ErrNotExist) {
+			return dir, itself, err
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false, nil
+		}
+
+		dir = parent
+	}
+}
+
 // brainImportKind is what source, imported with mappings, can only be. Where
 // two kinds fit, the person says which with --as: Brain reads a repository's
 // files as decisions with adr only, and a vault's as they are on disk.
@@ -143,16 +170,22 @@ func brainImportKind(source string, mappings []brainImportMapping) (string, erro
 			return "", errBrainPath
 		}
 
-		has := func(name string) bool {
-			_, err := os.Lstat(filepath.Join(source, name))
-
-			return err == nil
-		}
+		root, itself, err := brainCheckout(source)
 
 		switch {
-		case !has(".git"):
+		case err != nil:
+			return "", exit.New(exit.Usage, "hep cannot tell whether the source is in a Git checkout: use --as "+
+				"obsidian to import the files on disk, or --as repo or --as adr to import what is committed")
+		case root == "":
 			return importObsidian, nil
-		case has(".obsidian"): // Obsidian keeps a vault's settings there.
+		case !itself:
+			// Its files on disk can be uncommitted, and nobody meant to share them.
+			return "", exit.New(exit.Usage, "the source is inside the Git checkout "+terminalText(root)+": give that "+
+				"root to import what is committed, or use --as obsidian to import this directory's files on disk")
+		}
+
+		// Obsidian keeps a vault's settings there.
+		if _, err = os.Lstat(filepath.Join(source, ".obsidian")); err == nil {
 			return "", exit.New(exit.Usage, "the source is an Obsidian vault and a Git checkout: use --as obsidian to "+
 				"import the files on disk, or --as repo or --as adr to import what is committed")
 		}
@@ -190,10 +223,10 @@ const brainImportKinds = "Import Markdown into the Brain scopes you name. A sour
 	"HEAD, not uncommitted changes\n" +
 	"  adr       a repository, as for repo, whose mapped files are architecture decision records, imported as " +
 	"decisions. Give --map, or --dir and --scope together to import one directory\n\n" +
-	"hep looks which one it is: a directory that is no Git checkout is a vault, --dir and --scope mean decision " +
-	"records, and a map with a learning or preference means a repository. Where two fit, such as a vault kept " +
-	"in Git, or a repository with a map that only names decisions or no kind, it imports nothing (exit 2) and " +
-	"asks for --as."
+	"hep looks which one it is: a directory outside any Git checkout is a vault, --dir and --scope mean " +
+	"decision records, and a map with a learning or preference means a repository. Where two fit, such as a " +
+	"directory below a checkout's root, a vault kept in Git, or a repository with a map that only names " +
+	"decisions or no kind, it imports nothing (exit 2) and asks for the root or --as."
 
 // brainImportMapHelp is the --map format, for each import's help.
 const brainImportMapHelp = "--map names a YAML file that says which source directory goes to which scope:\n\n" +

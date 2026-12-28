@@ -108,11 +108,16 @@ func (c *brainCommands) waiting() *cobra.Command {
 			}
 
 			entries, err := brainPages(cmd.Context(), run, "/v1/waiting?"+query.Encode(), "items")
-			if exit.CodeOf(err) == exit.NotFound {
-				return exit.New(exit.NotFound, "this Brain doesn't list what waits yet; use the Brain console")
-			}
+			unlisted := exit.CodeOf(err) == exit.NotFound
 
-			if err != nil {
+			switch {
+			case unlisted && all:
+				fmt.Fprintln(cmd.ErrOrStderr(), "hep: this Brain doesn't list what waits yet; these are only the "+
+					"proposed changes")
+			case unlisted:
+				return exit.New(exit.NotFound, "this Brain doesn't list what waits yet; use the Brain console, or "+
+					"`hep brain waiting --all` for the proposed changes")
+			case err != nil:
 				return err
 			}
 
@@ -124,7 +129,11 @@ func (c *brainCommands) waiting() *cobra.Command {
 			}
 
 			if jsonOutput(cmd) {
-				lists := map[string][]json.RawMessage{"items": entries}
+				lists := map[string][]json.RawMessage{}
+				if !unlisted {
+					lists["items"] = entries
+				}
+
 				if all {
 					lists["proposals"] = proposals
 				}
@@ -139,11 +148,13 @@ func (c *brainCommands) waiting() *cobra.Command {
 				}
 			}
 
-			if err = printBrainWaiting(cmd, items, action != "" || kind != ""); err != nil || len(proposals) == 0 {
-				return err
-			}
+			if !unlisted {
+				if err = printBrainWaiting(cmd, items, action != "" || kind != ""); err != nil || len(proposals) == 0 {
+					return err
+				}
 
-			fmt.Fprintln(cmd.OutOrStdout(), "\nEvery proposed change, decided or not:")
+				fmt.Fprintln(cmd.OutOrStdout(), "\nEvery proposed change, decided or not:")
+			}
 
 			for _, proposal := range proposals {
 				if err = printBrainProposal(cmd, proposal); err != nil {

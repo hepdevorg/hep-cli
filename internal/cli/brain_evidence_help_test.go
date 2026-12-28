@@ -96,17 +96,6 @@ func TestBrainEvidenceHelpAndExamples(t *testing.T) {
 		t.Errorf("capture --help:\n%s", help)
 	}
 
-	// The sections of a decision, to start one from.
-	for _, want := range []string{
-		"<scope>/decisions/0000-decision-title.md", "\nkind: decision\nnumber: 0\n", "\nstatus: proposed\n---\n",
-		"\n## Context and problem statement\n", "\n## Decision drivers\n", "\n## Considered options\n",
-		"\n## Decision outcome\n", "\n### Consequences\n",
-	} {
-		if !strings.Contains(help, want) {
-			t.Errorf("capture --help lacks %q", want)
-		}
-	}
-
 	examples = helpJSON(help)
 	if len(examples) != 2 {
 		t.Fatalf("capture --help has %d examples", len(examples))

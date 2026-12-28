@@ -89,7 +89,7 @@ func TestBrainTransferObsidian(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	brainExecute(t, blocked, "", exit.Usage, "import", root, "--map", mapping)
+	brainExecute(t, blocked, "", exit.Usage, "import", root, "--map", mapping, "--as", "obsidian")
 }
 
 func TestBrainTransferPinnedGit(t *testing.T) {
@@ -220,6 +220,32 @@ func importKinds(t *testing.T, env cli.Env, root string, kind *atomic.Value) {
 	refused("--as must be", root, "--map", anyKind, "--as", "vault")
 	refused("provide --map", root, "--dir", "docs", "--scope", "/projects/accounts", "--as", "repo")
 	refused("provide --map", root)
+
+	// A directory below the checkout can hold files nobody committed: it is no
+	// vault, also through a link from outside.
+	below := filepath.Join(root, "docs", "notes")
+	if err := os.Mkdir(below, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	linked := filepath.Join(maps, "linked")
+	if err := os.Symlink(filepath.Join(root, "docs"), linked); err != nil {
+		t.Fatal(err)
+	}
+
+	refused("give that root", filepath.Join(root, "docs"), "--map", learnings)
+	refused("give that root", below, "--map", learnings)
+	refused("give that root", filepath.Join(linked, "notes"), "--map", learnings)
+
+	// Not being able to look is no answer either.
+	if os.Geteuid() != 0 {
+		closed := filepath.Join(maps, "closed")
+		if err := os.Mkdir(closed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		refused("cannot tell", closed, "--map", learnings)
+	}
 
 	if stderr := taken("repo", root, "--map", learnings); !strings.Contains(stderr, "--as repo") {
 		t.Errorf("hep did not say what it took the source for: %q", stderr)

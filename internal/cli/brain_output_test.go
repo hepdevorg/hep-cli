@@ -32,6 +32,14 @@ func TestBrainMarkdownJSON(t *testing.T) {
 		t.Fatalf("show --raw did not round-trip Markdown through JSON: %q", out)
 	}
 
+	plain, _ := brainExecute(t, env, "", exit.OK, "capture", "--template", "--scope", "/teams/payments")
+	out, _ = brainExecute(t, env, "", exit.OK, "--json", "capture", "--template", "--scope", "/teams/payments")
+
+	if err := sonic.Unmarshal([]byte(out), &result); err != nil || result.Markdown != plain ||
+		!strings.Contains(result.Markdown, "/teams/payments/decisions/") {
+		t.Fatalf("decision JSON lost the scoped template: %q", out)
+	}
+
 	// Raw is the current text at a path: anything else asked with it is refused,
 	// not left out.
 	for _, args := range [][]string{

@@ -196,3 +196,35 @@ func TestBrainWaitingAllAddsDecidedProposals(t *testing.T) {
 		t.Errorf("waiting --json: %s", out)
 	}
 }
+
+// A Brain that doesn't list what waits still has its proposals: --all shows
+// them, and says that the rest is missing instead of that nothing waits.
+func TestBrainWaitingAllWithAnOlderBrain(t *testing.T) {
+	t.Parallel()
+
+	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/proposals" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"code":"not_found"}`)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"proposals":[{"id":%q,"action":"update","state":"pending","kind":"learning",`+
+			`"title":"Still here","changes_requested":0}]}`, waitingProposalID)
+	})
+
+	out, stderr := brainExecute(t, env, "", exit.OK, "waiting", "--all")
+	if !strings.Contains(out, "Still here") || strings.Contains(out, "Nothing waits") ||
+		!strings.Contains(stderr, "doesn't list what waits yet") {
+		t.Errorf("waiting --all: %s%s", out, stderr)
+	}
+
+	out, stderr = brainExecute(t, env, "", exit.OK, "waiting", "--all", "--json")
+	if !strings.Contains(out, `"proposals":[{`) || strings.Contains(out, "items") ||
+		!strings.Contains(stderr, "doesn't list what waits yet") {
+		t.Errorf("waiting --all --json: %s%s", out, stderr)
+	}
+}

@@ -56,6 +56,7 @@
 | `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain search --like ID`, `hep brain search --like -` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions, by words or like an item or a draft on stdin |
 | `hep brain health [--filter CATEGORY] [--cursor CURSOR] [--limit N]` | [Read vault health](commands/brain.md#brain-health) counts, composition and items you can read |
 | `hep brain compare --stdin`, `hep brain capture --stdin [--compare]` | [Compare and capture](commands/brain.md#compare-and-capture) a shared decision or learning |
+| `hep brain capture --template [--scope SCOPE]` | [Print a decision to fill in](commands/brain.md#compare-and-capture) |
 | `hep brain capture --from PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
 | `hep brain report --as used\|dispute\|resolve\|support --stdin` | [Report](commands/brain.md#report-brain-evidence) that you used an exact revision, a dispute, a resolved objection, or evidence for an entry that waits |
 | `hep brain findings --stdin` | [Report a machine finding](commands/brain.md#report-brain-evidence) with an automation key |

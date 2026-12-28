@@ -113,8 +113,9 @@ one invocation. Start with an object like this, using your own UUIDs and Markdow
 
 A decision also needs a `person_statement` (up to 2048 UTF-8 bytes): the person's
 own words, with permission to share them. Record an inference as a learning.
-`hep brain capture --help` ends with the sections of a decision's `document` (MADR), to
-start one from; save it at `<scope>/decisions/<number>-<title>.md`.
+`hep brain capture --template --scope /teams/payments` prints a proposed decision (MADR) to fill in for
+that scope (default `/me`) and sends nothing; with `--json`, as `{"markdown": …}`. It doesn't go with
+`--stdin`, `--from` or `--to`.
 The session, harness and model identify the work, not your authority.
 
 - When matches need classification, hep exits **4** without recording the draft.
@@ -384,7 +385,7 @@ revision you read, nothing was saved: look at it with `hep brain show`, then
 make your change again from its new ETag. hep never retries these on its own.
 
 For ordinary shared changes, use [capture](#compare-and-capture), not `write`. For a personal
-decision, `write` takes the sections that `hep brain capture --help` shows.
+decision, start from `hep brain capture --template`.
 
 To propose a mandatory change to an **already accepted learning**, use `edit`
 or `write` with the exact revision (`--if-match '"4"'`). A pending proposal
@@ -473,7 +474,8 @@ pages; `--action create`, `update`, `delete` or `confirm` and `--kind decision` 
 
 `hep brain waiting --all` also lists every proposed change you can see, those people accepted,
 rejected or withdrew too, with the same filters; `--json` adds them as `"proposals": […]`, each as
-Brain has it. `hep brain waiting ID` prints one proposed change as JSON, with its evidence and review
+Brain has it. A Brain that doesn't list what waits yet still gives these: hep says so on stderr and
+leaves `items` out. `hep brain waiting ID` prints one proposed change as JSON, with its evidence and review
 history. An entry isn't a proposed change: read it with `hep brain show ID`.
 
 hep never decides. People decide in the Brain console, in their own session: a
@@ -589,15 +591,16 @@ A source is one of three kinds:
 hep looks which one it is, and says on stderr what it took the source for:
 
 - `--dir` with `--scope` means `adr`.
-- A directory that is no Git checkout is `obsidian`.
+- A directory outside any Git checkout is `obsidian`.
 - A repository with a `--map` that has a `learning` or `preference` is `repo`, since decision records take
   only decisions.
 
 Where two fit, hep imports nothing, exits 2 and asks for `--as`: a repository whose `--map` names only
 decisions or no kind (`repo` or `adr`), and a vault kept in Git (a directory with both `.obsidian` and
-`.git`). `--as` also decides where hep would take the source for something else, such as `--as obsidian`
-for a checkout's files as they are on disk. `repo` and `adr` need Git. A URL is cloned without your Git
-credentials, so use a local checkout for a private repository.
+`.git`). It does the same for a directory below a checkout's root, whose files may not be committed: give
+the root, or `--as obsidian` for the files on disk. `--as` also decides where hep would take the source
+for something else, such as `--as obsidian` for a checkout's files as they are on disk. `repo` and `adr`
+need Git. A URL is cloned without your Git credentials, so use a local checkout for a private repository.
 
 `--map` names a YAML file that says which source directory goes to which scope:
 

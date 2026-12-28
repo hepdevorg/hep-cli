@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -62,10 +63,9 @@ func (c *brainCommands) compare() *cobra.Command {
 	return cmd
 }
 
-// brainDecisionTemplate is what a decision's document holds (MADR), for
-// capture's help.
+// brainDecisionTemplate is a proposed decision (MADR) to fill in, for a scope.
 const brainDecisionTemplate = `---
-# Save as <scope>/decisions/0000-decision-title.md; use the same number below.
+# Save as %s/decisions/0000-decision-title.md; use the same number below.
 kind: decision
 number: 0
 title: Decision title
@@ -89,12 +89,37 @@ State the chosen option and why it fits the decision drivers.
 
 ### Consequences
 
-- Record benefits, costs, and risks.`
+- Record benefits, costs, and risks.
+`
+
+func printBrainTemplate(cmd *cobra.Command, scope string) error {
+	for _, other := range []string{"stdin", "compare", "from", "to", "if-match", "keep-local"} {
+		if cmd.Flags().Changed(other) {
+			return exit.New(exit.Usage, "--template only prints a decision to fill in; use it without --"+other)
+		}
+	}
+
+	if !brainclient.ValidScope(scope) {
+		return exit.New(exit.Usage, "--scope must name a Brain scope root, such as /divisions/commerce")
+	}
+
+	document := fmt.Sprintf(brainDecisionTemplate, scope)
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Markdown string `json:"markdown"`
+		}{document})
+	}
+
+	_, err := io.WriteString(cmd.OutOrStdout(), document)
+
+	return err
+}
 
 func (c *brainCommands) capture() *cobra.Command {
 	var (
-		stdin, compare bool
-		promotion      brainPromotion
+		stdin, compare, template bool
+		scope                    string
+		promotion                brainPromotion
 	)
 
 	const short = "Record, link or isolate a shared Brain draft, or share an entry more widely with --from"
@@ -115,8 +140,9 @@ func (c *brainCommands) capture() *cobra.Command {
 			"leave path and document out: hep reads the entry and always compares it there. Without --if-match or " +
 			"source_revision, hep stops after the comparison (exit 4) with the source_revision it read. On " +
 			"reconsideration, resubmit the same request with source_revision, comparison and completed considered " +
-			"entries.\n\n" + brainEvidenceFields +
-			"\n\nA decision's document has these sections:\n\n" + brainDecisionTemplate,
+			"entries.\n\n" +
+			"--template prints a proposed decision (MADR) to fill in, for --scope, and sends nothing: use it as the " +
+			"document, or save a personal one with hep brain write.\n\n" + brainEvidenceFields,
 		Example: `  hep brain capture --stdin --compare < capture.json
 
   A new learning, capture.json:
@@ -137,7 +163,13 @@ func (c *brainCommands) capture() *cobra.Command {
                  "supports": "This commit lowered the retry limit to two, as the corrected text says."}]}`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
-			if flags.Changed("from") {
+
+			switch {
+			case template:
+				return printBrainTemplate(cmd, scope)
+			case flags.Changed("scope"):
+				return exit.New(exit.Usage, "--scope goes with --template")
+			case flags.Changed("from"):
 				return c.promote(cmd, &promotion, stdin)
 			}
 
@@ -167,6 +199,8 @@ func (c *brainCommands) capture() *cobra.Command {
 		"With --from: require the source at the revision you read, its ETag or head")
 	flags.BoolVar(&promotion.keepLocal, "keep-local", false,
 		"With --from: keep the local variant after the wider entry graduates")
+	flags.BoolVar(&template, "template", false, "Print a decision to fill in; nothing is sent")
+	flags.StringVar(&scope, "scope", "/me", "With --template: the scope where the decision will be saved")
 
 	return cmd
 }
