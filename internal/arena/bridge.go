@@ -56,9 +56,10 @@ var operations = map[string]struct{ method, path string }{
 // Bridge keeps one live harness session in a room. It speaks JSON lines to the
 // harness and Arena's daemon protocol to the server.
 type Bridge struct {
-	Client  Client
-	Session Session
-	Host    Host
+	Client    Client
+	Session   Session
+	Host      Host
+	Workspace string
 	// Renew extends the session's access as its person. It returns
 	// ErrAccessEnded when they no longer have any.
 	Renew func(context.Context, Session) error
@@ -67,6 +68,8 @@ type Bridge struct {
 	files string
 	token atomic.Pointer[string]
 	conn  atomic.Pointer[websocket.Conn]
+	// doing is what the harness last said that the session does.
+	doing atomic.Pointer[string]
 }
 
 // event is one line the harness reads.
@@ -75,6 +78,7 @@ type event struct {
 	ID        string            `json:"id,omitempty"`
 	Agent     string            `json:"agent,omitempty"`
 	Room      string            `json:"room,omitempty"`
+	Workspace string            `json:"workspace,omitempty"`
 	URL       string            `json:"url,omitempty"`
 	Reason    string            `json:"reason,omitempty"`
 	Mentioned bool              `json:"mentioned,omitempty"`
@@ -134,7 +138,9 @@ func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) (err erro
 
 	b.out = out
 	b.token.Store(&b.Session.AgentToken)
-	b.emit(event{Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL})
+	b.emit(event{
+		Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL, Workspace: b.Workspace,
+	})
 
 	go b.serveCommands(ctx, in, stop)
 	go b.keepAccess(ctx, stop)
@@ -253,6 +259,8 @@ func (b *Bridge) connect(ctx context.Context, stop context.CancelCauseFunc) (rea
 			ready = true
 
 			b.emit(event{Type: "online"})
+			// Arena forgot it with the last connection.
+			b.tellActivity(ctx)
 
 			continue
 		}
@@ -418,20 +426,34 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 	return b.Client.agent(ctx, b.credentials(), op.method, op.path, c.Args)
 }
 
-// activity shows what the session is doing. It is a hint, so a lost one is not
-// reported.
+// activity keeps what the session is doing and shows it.
 func (b *Bridge) activity(ctx context.Context, c command) {
 	var args struct {
 		Activity string `json:"activity"`
 	}
 
-	conn := b.conn.Load()
-	if conn == nil || sonic.ConfigStd.Unmarshal(c.Args, &args) != nil {
+	if sonic.ConfigStd.Unmarshal(c.Args, &args) != nil {
 		return
 	}
 
-	//nolint:errcheck,gosec // The next activity replaces a lost one.
-	write(ctx, conn, frame{Type: "agent:activity", AgentID: b.Session.AgentID, Activity: args.Activity})
+	b.doing.Store(&args.Activity)
+	b.tellActivity(ctx)
+}
+
+// tellActivity is a hint, so a lost one is not reported. A new connection and
+// the harness can tell at once, so whoever wrote what is old by now writes again.
+func (b *Bridge) tellActivity(ctx context.Context) {
+	conn, doing := b.conn.Load(), b.doing.Load()
+	if conn == nil {
+		return
+	}
+
+	for told := (*string)(nil); doing != told; doing = b.doing.Load() {
+		//nolint:errcheck,gosec // It is told again on the next connection.
+		write(ctx, conn, frame{Type: "agent:activity", AgentID: b.Session.AgentID, Activity: *doing})
+
+		told = doing
+	}
 }
 
 // leave revokes the session's credentials even though ctx has ended.

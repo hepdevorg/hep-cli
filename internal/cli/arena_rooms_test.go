@@ -38,6 +38,18 @@ func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	if r.URL.Host == arenaHost {
+		if r.URL.Path == "/daemon/connect" {
+			return approvalsAuthReply(http.StatusServiceUnavailable, ""), nil
+		}
+
+		if r.Method == http.MethodDelete && r.URL.Path == "/api/hep/sessions/agent" {
+			if r.Header.Get("Authorization") != "Bearer fixture-machine" {
+				f.t.Error("the harness didn't leave with its machine key")
+			}
+
+			return approvalsAuthReply(http.StatusOK, "{}"), nil
+		}
+
 		if r.Header.Get("Authorization") != "Bearer "+arenaAccess {
 			f.t.Error("Arena was not called with its own token")
 		}
@@ -75,6 +87,64 @@ func newArenaFixture(t *testing.T) *arenaFixture {
 	f.run(exit.OK, "login")
 
 	return f
+}
+
+func TestArenaRoomsListsTheSignedInWorkspace(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	f.answer = `{"workspace":"` + fixtureWorkspace + `","rooms":["all","design"],"extra":"private"}`
+
+	got := f.run(exit.OK, "alpha", "arena", "rooms", "--env", "qa", "--json")
+	if strings.TrimSpace(got) != `{"workspace":"`+fixtureWorkspace+`","rooms":["all","design"]}` ||
+		len(f.calls) != 1 || f.calls[0] != "GET /api/hep/rooms " {
+		t.Fatalf("unexpected room list: %s %v", got, f.calls)
+	}
+
+	if got = f.run(exit.OK, "alpha", "arena", "rooms"); strings.TrimSpace(got) != "#all\n#design" {
+		t.Fatalf("room display: %q", got)
+	}
+
+	f.answer = `{"workspace":"` + fixtureWorkspace + `","rooms":[]}`
+
+	if got = f.run(exit.OK, "alpha", "arena", "rooms", "--json"); !strings.Contains(got, `"rooms":[]`) {
+		t.Fatalf("expected an empty array: %s", got)
+	}
+
+	f.answer = `{"workspace":"other","rooms":["private"]}`
+
+	if got = f.run(exit.Blocked, "alpha", "arena", "rooms", "--json"); strings.Contains(got, "private") {
+		t.Fatal("printed another workspace's rooms")
+	}
+}
+
+func TestArenaConnectVerifiesWorkspaceBeforeJoining(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	f.answer = `{"machineKey":"fixture-machine","agentToken":"fixture-agent","agentId":"agent",` +
+		`"agentName":"ada","room":"design","workspace":"untrusted"}`
+
+	f.run(exit.Blocked, "alpha", "arena", "connect", "--session=s", "--workspace=other")
+	f.run(exit.Usage, "alpha", "arena", "connect", "--session=s", "--workspace=")
+	f.run(exit.Usage, "alpha", "arena", "rooms", "--session=s")
+	f.run(exit.Usage, "alpha", "arena", "join", "--workspace=other")
+
+	if len(f.calls) != 0 {
+		t.Fatalf("reached Arena before checking workspace or flags: %v", f.calls)
+	}
+
+	for _, guard := range [][]string{nil, {"--workspace=" + fixtureWorkspace}} {
+		args := append([]string{"alpha", "arena", "connect", "--session=s", "--room=design"}, guard...)
+		got := f.run(exit.OK, args...)
+
+		first, _, _ := strings.Cut(got, "\n")
+		if !strings.Contains(first, `"type":"joined"`) ||
+			!strings.Contains(first, `"workspace":"`+fixtureWorkspace+`"`) ||
+			strings.Contains(got, "fixture-") {
+			t.Fatalf("unexpected join event: %s", got)
+		}
+	}
 }
 
 func TestArenaNotifyApprovalSharesWhatTheReviewSays(t *testing.T) {
