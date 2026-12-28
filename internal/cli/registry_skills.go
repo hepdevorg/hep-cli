@@ -1425,10 +1425,25 @@ func (s *artifactRun) apply(ctx context.Context, change artifactChange) error {
 		}
 	}
 
+	var freed []string
+
+	for _, removal := range removals {
+		if !removal.agent() {
+			continue
+		}
+
+		for _, receipt := range removal.Receipts {
+			freed = append(freed, receipt.Path)
+		}
+	}
+
+	for i := range actions {
+		actions[i].freed = freed
+	}
+
 	// What an agent brings along is known before the question, and in a dry run:
-	// only agnthub's own plan tells. Conflicts can go with an agent that goes.
-	if err = s.planRequired(ctx, actions); err != nil &&
-		(exit.CodeOf(err) != exit.Conflict || !slices.ContainsFunc(removals, registryRemoval.agent)) {
+	// only agnthub's own plan tells.
+	if err = s.planRequired(ctx, actions); err != nil {
 		return err
 	}
 

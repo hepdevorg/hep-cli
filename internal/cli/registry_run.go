@@ -46,6 +46,9 @@ type registryAction struct {
 	// requires are the agents and skills agnthub installs, or reuses, with an
 	// agent.
 	requires []requirement
+	// freed are the files of the agents the run removes before it installs this
+	// one: what is there now is no conflict.
+	freed []string
 	// err is why the run did not install it; done, that it did.
 	err  error
 	done bool
@@ -568,10 +571,14 @@ func (r *gatewayRun) planAgentRun(
 		return nil, nil, fmt.Errorf("agnthub could not plan agent %s: %w", a.Name, errors.Join(runErr, err))
 	}
 
+	freed := false
+
 	for _, item := range plan.Items {
 		path := registry.Printable(item.Path)
 
 		switch {
+		case slices.Contains(a.freed, item.Path):
+			freed = true
 		case item.Reason != "":
 			conflicts = append(conflicts, path+": "+registry.Printable(item.Reason))
 		case item.Action == "create":
@@ -623,7 +630,7 @@ func (r *gatewayRun) planAgentRun(
 		}
 	}
 
-	if plan.Status == "refused" && len(conflicts) == 0 {
+	if plan.Status == "refused" && len(conflicts) == 0 && !freed {
 		conflicts = append(conflicts, "agnthub refuses to install agent "+a.Name)
 	}
 

@@ -218,25 +218,87 @@ func TestSkillsPickerConflicts(t *testing.T) {
 	}
 }
 
+// TestSkillsPickerReplacesSubagent: only the file of the very subagent that goes
+// out is free for one that comes in, as when one repository's planner takes the
+// place of another's. A file nobody removes is still a conflict.
+func TestSkillsPickerReplacesSubagent(t *testing.T) {
+	t.Parallel()
+
+	const planner, reviewer = ".claude/agents/planner.md", ".claude/agents/reviewer.md"
+
+	f, _ := newRegistryFixture(t)
+	f.login()
+	f.mustRun("", "skills", "add", "--yes", "--subagent", "acme/agents:planner", "--harness", "claude-code")
+	f.write(reviewer, "mine")
+
+	// pdf, greeter, acme's planner, the other planner and reviewer.
+	pick := func(more string) (*screen, <-chan int) {
+		s := f.openTTY()
+		done := s.start(f, "skills")
+		s.expect("Skills and subagents your workspace approved")
+		s.keys(keyDown + keyDown + " " + keyDown + more + keyEnter)
+		s.expect("Add ")
+		s.keys(keyEnter)
+
+		return s, done
+	}
+
+	s, done := pick(keyDown + " ")
+	s.expect("nothing was changed")
+
+	if code := s.exit(done); code != int(exit.Conflict) || !f.exists(planner) || f.read(reviewer) != "mine" {
+		t.Errorf("one out, another in conflict = %d\n%s", code, s.seen)
+	}
+
+	s, done = pick(" ")
+	s.expect("Continue?")
+	s.keys("y")
+
+	if code := s.exit(done); code != 0 {
+		t.Fatalf("one planner for another = %d\n%s", code, s.seen)
+	}
+
+	f.noTerminal()
+	f.tty = nil
+
+	if packages := f.registryPackages(); len(packages) != 1 || !f.exists(planner) ||
+		!strings.Contains(packages[0].Source, "/other/agents") {
+		t.Errorf("installed %+v", packages)
+	}
+}
+
 // TestSkillsPickerRequiredSkill: a skill and a subagent that requires one of that
 // name, picked together. From one repository they share it, as when each is added
 // on its own; from two they are refused before anything changes.
 func TestSkillsPickerRequiredSkill(t *testing.T) {
 	t.Parallel()
 
-	const shared, inClaude = ".agents/skills/fixture-greeter", ".claude/skills/fixture-greeter"
+	const (
+		shared, inClaude = ".agents/skills/fixture-greeter", ".claude/skills/fixture-greeter"
+		reviewer         = ".claude/agents/reviewer.md"
+	)
 
-	pick := func(repo string) (*fixture, *screen, <-chan int) {
+	// With out, the subagent reviewer is installed and goes out in the same run.
+	pick := func(repo string, out bool) (*fixture, *screen, <-chan int) {
 		f, fake := moreSkillsFixture(t)
 		rows := skillRow("fixture-greeter", repo, skillCommit, `"state":"approved"`)
 		fake.moreSkills.Store(&rows)
 		f.mustRun("", "skills", "add", "--yes", "pdf", "--harness", "claude-code,copilot")
 
-		// fixture-greeter and pdf, the skills, then greeter.
+		untick := ""
+
+		if out {
+			f.mustRun("", "skills", "add", "--yes", "--subagent", "reviewer", "--harness", "claude-code")
+
+			untick = strings.Repeat(keyDown, 3) + " "
+		}
+
+		// fixture-greeter and pdf, the skills, then greeter, two planners and
+		// reviewer.
 		s := f.openTTY()
 		done := s.start(f, "skills")
 		s.expect("Skills and subagents your workspace approved")
-		s.keys(" " + keyDown + keyDown + " " + keyEnter)
+		s.keys(" " + keyDown + keyDown + " " + untick + keyEnter)
 		s.expect("Add fixture-greeter to:")
 		s.keys(keyEnter)
 		s.expect("Add greeter to:")
@@ -245,7 +307,7 @@ func TestSkillsPickerRequiredSkill(t *testing.T) {
 		return f, s, done
 	}
 
-	f, s, done := pick("acme/skills")
+	f, s, done := pick("acme/skills", false)
 	s.expect("Continue?")
 	s.keys("y")
 
@@ -274,11 +336,14 @@ func TestSkillsPickerRequiredSkill(t *testing.T) {
 		t.Errorf("left %+v", f.registryPackages())
 	}
 
-	f, s, done = pick("other/skills")
-	s.expect("this run installs the one from github.com/other/skills")
+	for _, out := range []bool{false, true} {
+		f, s, done = pick("other/skills", out)
+		s.expect("this run installs the one from github.com/other/skills")
 
-	if code := s.exit(done); code != int(exit.Conflict) || f.exists(shared) || f.exists(".claude/agents/greeter.md") {
-		t.Errorf("two repositories = %d\n%s", code, s.seen)
+		if code := s.exit(done); code != int(exit.Conflict) || f.exists(shared) ||
+			f.exists(".claude/agents/greeter.md") || f.exists(reviewer) != out {
+			t.Errorf("two repositories, a subagent out: %t = %d\n%s", out, code, s.seen)
+		}
 	}
 }
 
