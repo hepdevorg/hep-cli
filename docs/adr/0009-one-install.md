@@ -1,6 +1,7 @@
 # ADR 0009: one `hep install`
 
-Status: accepted (2026-12-24). Amends [ADR 0003](0003-one-sign-in-for-every-product.md),
+Status: accepted (2026-12-24); amended 2026-12-27 (§10: `hep subagent` is part of `hep skills`,
+[ADR 0012](0012-one-command-per-job.md)). Amends [ADR 0003](0003-one-sign-in-for-every-product.md),
 [ADR 0004](0004-install-per-omp-profile.md) and
 [ADR 0006](0006-hep-cli-owns-harness-configuration.md), which name commands this one replaces. Sources:
 [hepdevorg/hep-plugins](https://github.com/hepdevorg/hep-plugins).

@@ -17,13 +17,24 @@ func TestHintsCarryEnvironmentAndWorkspace(t *testing.T) {
 
 	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("an invalid request reached Brain") })
 
-	_, stderr := brainExecute(t, env, `{}`, exit.Usage, "give-evidence", "--stdin", "--workspace", acmeWorkspace)
-	if !strings.Contains(stderr, "`hep brain give-evidence --help --env qa --workspace "+acmeWorkspace+"`") {
+	_, stderr := brainExecute(
+		t,
+		env,
+		`{}`,
+		exit.Usage,
+		"report",
+		"--as",
+		"support",
+		"--stdin",
+		"--workspace",
+		acmeWorkspace,
+	)
+	if !strings.Contains(stderr, "`hep brain report --help --env qa --workspace "+acmeWorkspace+"`") {
 		t.Errorf("error hint = %s", stderr)
 	}
 
-	_, stderr = brainExecute(t, env, `{}`, exit.Usage, "give-evidence", "--stdin", "--json")
-	if !strings.Contains(stderr, "`hep brain give-evidence --help --env qa`") {
+	_, stderr = brainExecute(t, env, `{}`, exit.Usage, "report", "--as", "support", "--stdin", "--json")
+	if !strings.Contains(stderr, "`hep brain report --help --env qa`") {
 		t.Errorf("JSON error hint = %s", stderr)
 	}
 }

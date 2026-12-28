@@ -33,8 +33,8 @@
 | `hep overview [--env qa\|prod] [--project SLUG] [--json]` | [Your spending, waiting approvals, Brain, Todo decisions, approved skills and MCP servers](commands/account.md#hep-overview) at a glance, read only |
 | `hep usage [--env qa\|prod] [--json]` | [What is left on your subscriptions, keys and hepos limits](commands/account.md#hep-usage), and your last 365 days |
 | `hep uninstall` | Take hepos out of the tools you pick, or name with `--harness` or `--omp-profile`, and restore what was there before; `--logout` also signs out ([hep uninstall](commands/setup.md#hep-uninstall)) |
-| `hep skills [list\|add\|update\|remove]` | List, install, update or remove the [skills your workspace approved](commands/registry.md#approved-skills-and-agents); pick them in a terminal |
-| `hep subagent [list\|add\|update\|remove]` | The same for [approved agents](commands/registry.md#approved-skills-and-agents) |
+| `hep skills [list\|add\|update\|remove]` | List, install, update or remove the [skills and subagents your workspace approved](commands/registry.md#approved-skills-and-subagents); pick them in a terminal, or name a subagent with `--subagent NAME` |
+| `hep skills publish --file PATH [--env qa\|prod] [--json]` | [Record an immutable workspace Registry version](commands/registry.md#publish-a-workspace-version) from one explicit JSON snapshot |
 | `hep login [--env]`, `hep logout [--env]` | Start or revoke the one human hepos sign-in for that environment |
 | `hep key store\|remove todo\|approvals\|publish\|brain\|hepm [--env]` | Store or remove a local scoped workspace key without changing the human sign-in; `remove` also takes `gateway` and `registry`, once no tool uses them |
 | `hep key link PERMISSION... [--workspace ID] [--env] [--json]` | Print a [5-minute link to Create API key](commands/account.md#hep-key-link) with these permissions chosen; the page shows who asked |
@@ -46,24 +46,25 @@
 | `hep alpha arena notify approval URL [--room NAME] [--env qa\|prod] [--json]` | [Show a hepos Approvals proposal](commands/arena.md#show-an-approval-in-a-room) in a room |
 | `hep alpha arena webhook create --name NAME [--room NAME]`, `webhook list`, `webhook delete ID` | Manage the URLs that [let apps post to a room](commands/arena.md#let-an-app-post-to-a-room) (`create` refuses a terminal) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |
-| `hep brain proposals list [--action create\|update\|delete]`, `hep brain proposals show ID` | Inspect [mandatory proposals and review history](commands/brain.md#brain-proposals) |
-| `hep brain waiting [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it |
+| `hep brain waiting [--all] [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it; `--all` adds every proposed change, decided ones too |
+| `hep brain waiting ID` | Print one [proposed change](commands/brain.md#brain-proposals) with its evidence and review history |
+| `hep brain scopes [PATH]` | List the [scopes you can read](commands/brain.md#read-entries-and-scopes), or show one |
 | `hep brain write PATH`, `hep brain edit PATH` | Write personal memory or propose a [mandatory change](commands/brain.md#brain-proposals) to an accepted learning |
 | `hep brain propose --stdin` | [Propose a change to mandatory guidance](commands/brain.md#propose-a-mandatory-change) with the evidence for it |
-| `hep brain give-evidence --stdin` | [Give evidence for a shared entry that waits](commands/brain.md#give-evidence-for-an-entry-that-waits) |
-| `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project (asks which in a terminal) and render [Brain instructions](commands/brain.md#brain-instructions) in a Git checkout |
-| `hep brain context\|recall [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
-| `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions |
+| `hep brain recall [QUERY] [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
+| `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain search --like ID`, `hep brain search --like -` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions, by words or like an item or a draft on stdin |
 | `hep brain health [--filter CATEGORY] [--cursor CURSOR] [--limit N]` | [Read vault health](commands/brain.md#brain-health) counts, composition and items you can read |
 | `hep brain compare --stdin`, `hep brain capture --stdin [--compare]` | [Compare and capture](commands/brain.md#compare-and-capture) a shared decision or learning |
-| `hep brain attest\|challenge\|findings\|resolve-objection --stdin` | [Report evidence](commands/brain.md#report-brain-evidence) for an exact revision |
+| `hep brain capture --from PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
+| `hep brain report --as used\|dispute\|resolve\|support --stdin` | [Report](commands/brain.md#report-brain-evidence) that you used an exact revision, a dispute, a resolved objection, or evidence for an entry that waits |
+| `hep brain findings --stdin` | [Report a machine finding](commands/brain.md#report-brain-evidence) with an automation key |
+| `hep brain import SOURCE [--as obsidian\|repo\|adr]` | [Import a vault's or a repository's Markdown](commands/brain.md#import-markdown) |
 | `hep brain activity [--involvement authored\|evaluated\|readable] [--since INSTANT\|DURATION] [--cursor CURSOR] [--limit N]` | [Read changes](commands/brain.md#brain-activity-and-revert-previews) to entries you are involved in or can read |
 | `hep brain revert-preview --session-id UUID` | [Inspect a possible revert](commands/brain.md#brain-activity-and-revert-previews) without applying it |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
 | `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
-| `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
 | `hep approvals status ID [--revision R]` | A proposal, or one revision with its decisions, commit and covered paths |
