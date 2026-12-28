@@ -72,7 +72,7 @@ func newChat(t *testing.T) *chat {
 	t.Helper()
 
 	return &chat{
-		t: t, home: t.TempDir(), ring: memRing{secrets: map[string]string{}}, model: tinyModel(),
+		t: t, home: newHome(t), ring: memRing{secrets: map[string]string{}}, model: tinyModel(),
 		wait: time.Minute,
 	}
 }

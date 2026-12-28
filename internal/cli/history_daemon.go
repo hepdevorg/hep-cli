@@ -1049,7 +1049,7 @@ func (c historyCommands) state(ctx context.Context) (*historyBackground, error) 
 	}
 
 	// Before the question, which itself takes some.
-	memory := daemon.Memory(at.PID)
+	memory := daemon.Memory(ctx, at.PID)
 	state := &historyBackground{Running: true, PID: at.PID, Since: &at.Since, Doing: "it does not answer"}
 
 	if reply, err := c.call(ctx, at, &historyCall{Op: "state"}); err == nil && reply.State != nil {
