@@ -3,6 +3,9 @@ package cli_test
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,6 +171,43 @@ func TestArenaConnectRenamesTheAgentAsThePerson(t *testing.T) {
 
 	if !strings.Contains(got, `"code":"NAME_TAKEN"`) || !strings.Contains(got, `"error":"bo is taken"`) {
 		t.Fatalf("the harness didn't learn why: %s", got)
+	}
+}
+
+// The plugin owns this command's name and form. omp sends one it doesn't know to the model as text.
+func TestArenaJoinStartsOmpWithThePluginsCommand(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	bin := t.TempDir()
+	omp := filepath.Join(bin, "omp")
+
+	// Any program will do, because nothing is started.
+	if err := os.Symlink("/bin/sh", omp); err != nil {
+		t.Fatal(err)
+	}
+
+	var started []string
+
+	f.env.Source["PATH"] = bin
+	f.env.Exec = func(path string, argv []string) error {
+		started = append([]string{path}, argv...)
+
+		return nil
+	}
+
+	f.run(exit.OK, "alpha", "arena", "join", "--room=design", "--name=ada", "--", "--continue")
+
+	if want := []string{
+		omp,
+		"omp",
+		"/hep-qa-arena join design --name ada",
+		"--continue",
+	}; !slices.Equal(
+		started,
+		want,
+	) {
+		t.Fatalf("started %q, want %q", started, want)
 	}
 }
 

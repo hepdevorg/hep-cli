@@ -29,7 +29,11 @@ type arenaHarness struct {
 }
 
 var arenaHarnesses = map[string]arenaHarness{
-	"omp": {name: "omp", program: "omp", join: map[string]string{"prod": "/hep-join", "qa": "/hep-qa-join"}},
+	"omp": {
+		name:    "omp",
+		program: "omp",
+		join:    map[string]string{"prod": "/hep-arena join", "qa": "/hep-qa-arena join"},
+	},
 }
 
 type arenaOptions struct {
@@ -89,7 +93,7 @@ func arenaJoinCommand(env *Env) *cobra.Command {
 		Short: "Start a session here that joins a room",
 		Long: "Start a coding harness in this folder and join a hepos Arena room as your agent. Arguments after " +
 			"`--` go to the harness, so `hep alpha arena join -- --continue` joins with your last session here.\n\n" +
-			"To join from a session that is already open, type /hep-join in it (/hep-qa-join on QA).",
+			"To join from a session that is already open, type /hep-arena join in it (/hep-qa-arena join on QA).",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 && cmd.ArgsLenAtDash() != 0 {
 				return exit.New(exit.Usage, "put arguments for the harness after --; name a room with --room")
