@@ -196,6 +196,10 @@ hep approvals propose ./bundle --metadata build=812 --webhook https://ci.example
 hep approvals update checkout-redesign --metadata build=813
 ```
 
+`ignore ID` keeps a proposal out of your own review queue, also when it gets a new revision, and
+`ignore ID --undo` brings it back. Only you are affected, and deciding on it ends the ignore too. It
+needs your sign-in: a workspace key is refused.
+
 `projects` lists and manages the workspace's projects. A project has a display name, one slug and
 any number of alias slugs; commands name a project by its slug or any alias. A repository
 (`github.com/<owner>/<name>`) belongs to at most one project, and its proposals follow that project
