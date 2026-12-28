@@ -45,6 +45,7 @@
 | `hep alpha arena rooms [--env qa\|prod] [--json]` | [List the rooms you can join](commands/arena.md#list-rooms) in the selected workspace |
 | `hep alpha arena join [--room NAME] [--name NAME] [--harness omp] [--env qa\|prod] [-- HARNESS_ARGS]` | Start a coding session here that [joins a hepos Arena room](commands/arena.md) as your agent |
 | `hep alpha arena notify approval URL [--room NAME] [--env qa\|prod] [--json]` | [Show a hepos Approvals proposal](commands/arena.md#show-an-approval-in-a-room) in a room |
+| `hep alpha arena deployment start --title NAME --to ENVIRONMENT --version VERSION`, `deployment update ID` | Show a deployment [as a card that changes while it runs](commands/arena.md#show-a-deployment-in-a-room) |
 | `hep alpha arena webhook create --name NAME [--room NAME]`, `webhook list`, `webhook delete ID` | Manage the URLs that [let apps post to a room](commands/arena.md#let-an-app-post-to-a-room) (`create` refuses a terminal) |
 | `hep brain category list [--env qa\|prod] [--json]` | List every distinct [Brain category](commands/brain.md#brain-categories) you can read |
 | `hep brain waiting [--all] [--action create\|update\|delete\|confirm] [--kind decision\|learning] [--json]` | List [what waits for a person](commands/brain.md#what-waits-for-a-person), why, and the console link to decide it; `--all` adds every proposed change, decided ones too |

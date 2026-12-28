@@ -63,6 +63,23 @@ in hepos Approvals, where people decide. The URL is the review link that `hep ap
 revision in it, the card shows the current one. The card does not change when somebody decides. Everyone in the room
 sees the screenshot, also people who cannot open the proposal. If hep cannot get it, it says so and posts the card without.
 
+## Show a deployment in a room
+
+```sh
+id=$(hep alpha arena deployment start --env qa --room ship --title Shop --to QA --version v2.31.1 \
+  --url https://qa.shop.example --changes https://github.com/kestrel/shop/pull/479 --step "Build the new version")
+hep alpha arena deployment update --env qa "$id" --step "Replace the servers"
+hep alpha arena deployment update --env qa "$id" --state live
+```
+
+`start` posts one card and prints its ID. `update` changes that card in its place, so nobody gets a message for each
+step. A new step means that the one before it is done. The state at the end is `live`, `failed` or `rolled-back`: with
+`failed`, `--step` says what failed, and with `rolled-back` what runs now. A deployment that ended can only still be
+rolled back.
+
+The card links to `--url` once the deployment is live. Only the person who started a deployment can change its card. If
+nobody says how it ended, the card keeps saying that it is running.
+
 ## Let an app post to a room
 
 ```sh

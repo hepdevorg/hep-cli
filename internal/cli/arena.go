@@ -49,8 +49,12 @@ func arenaCommand(env *Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	group.AddCommand(
-		arenaRoomsCommand(env), arenaJoinCommand(env), arenaConnectCommand(env),
-		arenaNotifyCommand(env), arenaWebhookCommand(env),
+		arenaRoomsCommand(env),
+		arenaJoinCommand(env),
+		arenaConnectCommand(env),
+		arenaNotifyCommand(env),
+		arenaWebhookCommand(env),
+		arenaDeploymentCommand(env),
 	)
 
 	return group
