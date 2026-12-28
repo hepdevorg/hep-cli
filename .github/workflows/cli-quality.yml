@@ -10,8 +10,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: cli-quality-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Each commit on main keeps its own run: a release needs the result of its exact commit.
+  group: cli-quality-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
