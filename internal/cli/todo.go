@@ -48,6 +48,7 @@ func todoCommand(env *Env) *cobra.Command {
 		commands.update(),
 		commands.link(),
 		commands.comment(),
+		commands.reply(),
 		commands.ask(),
 		commands.wait(),
 		commands.search(),

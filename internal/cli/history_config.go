@@ -882,30 +882,55 @@ func (c historyCommands) caller(profile string) historyCaller {
 	}
 
 	directory := source.Get("PI_CODING_AGENT_DIR")
+	around := harnessesAround(source)
 
-	switch {
-	case source.Get("OMPCODE") != "":
-		caller.Inside = append(caller.Inside, "omp/"+c.ompProfile(directory))
-	case directory != "":
+	// Pi does not say it runs the command: its directory, which omp sets too, is the only sign.
+	if directory != "" && !slices.Contains(around, "omp") {
 		inside("pi", directory, ".pi/agent")
 	}
 
-	// omp says CLAUDECODE too, for the programs that look for it.
-	if source.Get("CLAUDE_CODE_SESSION_ID") != "" || source.Get("CLAUDECODE") != "" && source.Get("OMPCODE") == "" {
-		inside("claude", source.Get("CLAUDE_CONFIG_DIR"), ".claude")
-	}
-
-	if source.Get("CODEX_THREAD_ID") != "" || source.Get("CODEX_SANDBOX") != "" {
-		inside("codex", source.Get("CODEX_HOME"), ".codex")
-	}
-
-	if source.Get("GEMINI_CLI") != "" {
-		inside("gemini", "", "")
+	for _, harness := range around {
+		switch harness {
+		case "omp":
+			caller.Inside = append(caller.Inside, "omp/"+c.ompProfile(directory))
+		case claudeCode:
+			inside("claude", source.Get("CLAUDE_CONFIG_DIR"), ".claude")
+		case "codex":
+			inside("codex", source.Get("CODEX_HOME"), ".codex")
+		case "gemini":
+			inside("gemini", "", "")
+		}
 	}
 
 	caller.Person = len(caller.Inside) == 0 && c.interactive()
 
 	return caller
+}
+
+// harnessesAround are the IDs of the harnesses that say they run the command;
+// one can run inside another.
+func harnessesAround(source config.Source) []string {
+	var around []string
+
+	omp := source.Get("OMPCODE") != ""
+	if omp {
+		around = append(around, "omp")
+	}
+
+	// omp says CLAUDECODE too, for the programs that look for it.
+	if source.Get("CLAUDE_CODE_SESSION_ID") != "" || source.Get("CLAUDECODE") != "" && !omp {
+		around = append(around, claudeCode)
+	}
+
+	if source.Get("CODEX_THREAD_ID") != "" || source.Get("CODEX_SANDBOX") != "" {
+		around = append(around, "codex")
+	}
+
+	if source.Get("GEMINI_CLI") != "" {
+		around = append(around, "gemini")
+	}
+
+	return around
 }
 
 // ompProfile is the profile omp runs the command in: the one of its agent

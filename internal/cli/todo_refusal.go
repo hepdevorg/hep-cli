@@ -112,7 +112,7 @@ var todoRefusals = map[string]todoRefusal{
 var (
 	todoItemID    = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]{1,12}$`)
 	todoCriterion = regexp.MustCompile(`^AC-[0-9]{1,3}$`)
-	todoFieldPath = regexp.MustCompile(`^[a-z_]{1,40}(\[[0-9]{0,4}\])?(\.[a-z_]{1,40}(\[[0-9]{0,4}\])?){0,6}$`)
+	todoFieldPath = regexp.MustCompile(`^[a-z_]{1,40}(\[[0-9]{0,6}\])?(\.[a-z_]{1,40}(\[[0-9]{0,6}\])?){0,6}$`)
 )
 
 // todoFactsLimit and todoRuleLimit bound what one refusal prints of the server's.
@@ -132,6 +132,10 @@ func todoError(err error, auth todoAuth) error {
 	if !errors.As(err, &problem) {
 		if errors.Is(err, context.Canceled) {
 			return context.Canceled
+		}
+
+		if failure, own := errors.AsType[*apiFailure](err); own {
+			return failure
 		}
 
 		return exit.New(exit.Failure, "Todo request failed")
