@@ -283,6 +283,31 @@ func TestLostConnectionIsMadeAgain(t *testing.T) {
 	r.online()
 }
 
+// Arena forgets what an agent does when its connection ends, and the harness
+// says it only when a turn starts or ends.
+func TestActivityIsToldAgainAfterALostConnection(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, nil)
+	conn := r.online()
+
+	r.command(line{"id": "1", "op": "activity", "args": line{"activity": "working"}})
+
+	if got := r.frame(conn, "agent:activity"); got["activity"] != "working" {
+		t.Fatalf("told Arena %v", got)
+	}
+
+	if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	r.event("offline")
+
+	if got := r.frame(r.online(), "agent:activity"); got["activity"] != "working" || got["agentId"] != "agent" {
+		t.Fatalf("told Arena %v after the connection was back", got)
+	}
+}
+
 // Someone removed from the workspace must not keep reading its rooms through an
 // agent that is still running, and a network failure must not end a session.
 func TestSessionEndsOnlyWhenAccessDoes(t *testing.T) {
