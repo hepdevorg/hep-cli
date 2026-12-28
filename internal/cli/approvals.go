@@ -91,6 +91,7 @@ func approvalsCommand(env *Env) *cobra.Command {
 		approvalsUpdateCommand(env, &envName),
 		approvalsCheckCommand(env, &envName),
 		approvalsWithdrawCommand(env, &envName),
+		approvalsIgnoreCommand(env, &envName),
 		approvalsProjectsCommand(env, &envName),
 	)
 

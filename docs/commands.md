@@ -72,6 +72,7 @@
 | `hep approvals wait ID --revision R [--timeout 10m]` | Wait for a decision on one revision (exit 0, 7, 8 or 9) |
 | `hep approvals check ID [--revision R]`, `hep approvals check --pr N [--repository …]` | Whether the current revision is approved for the local `HEAD` (exit 0, 7, 8, 9, or 3 with no linked proposal) |
 | `hep approvals withdraw ID` | Withdraw a proposal |
+| `hep approvals ignore ID [--undo]` | Keep a proposal out of your own review queue |
 | `hep approvals projects [list]` | The workspace's projects with their slugs, aliases and repositories (`--json`: `{projects: [...]}`) |
 | `hep approvals projects create --name NAME [--slug SLUG] [--repo REPO…]` | Create a project; the slug defaults to one derived from the name |
 | `hep approvals projects update SLUG [--name NAME] [--slug SLUG] [--repo REPO…] [--no-repos]` | Rename a project, change its slug (the old one becomes an alias) or replace its repositories |

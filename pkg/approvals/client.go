@@ -632,6 +632,17 @@ func (c *Client) Update(ctx context.Context, id string, extras Extras) (Attached
 	return attached, err
 }
 
+// SetIgnored is PUT, or DELETE, /v1/proposals/{id}/ignore: whether the
+// signed-in person's own review queue leaves the proposal out.
+func (c *Client) SetIgnored(ctx context.Context, id string, ignored bool) error {
+	method := http.MethodDelete
+	if ignored {
+		method = http.MethodPut
+	}
+
+	return c.call(ctx, requestTimeout, method, proposalPath(id)+"/ignore", nil, nil, 0, "", nil)
+}
+
 // Withdraw is POST /v1/proposals/{id}/withdraw.
 func (c *Client) Withdraw(ctx context.Context, id string) (Result, error) {
 	var result Result
