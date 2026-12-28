@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,13 @@ const (
 	arenaTold = 40_000
 )
 
+// errSessionGone ends the stay of a session whose process has ended. Whoever
+// waits then is the same session, opened again, and joins again.
+var errSessionGone = errors.New("the session has ended")
+
+// deskSession is an agent session's ID; OpenCode's have an underscore.
+var deskSession = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`)
+
 var errNoDesk = exit.New(exit.NotFound, "this session is in no hepos Arena room")
 
 // arenaDeskEnv is what the background process gets of the environment: what
@@ -61,11 +69,17 @@ func (o *deskOptions) deskFlags(cmd *cobra.Command) {
 
 // place is where the background process of one session keeps its files.
 func (o *deskOptions) place(env *Env) (daemon.Place, error) {
+	// OpenCode sets this for each command. It wins over a session that its
+	// server was started from.
+	if o.session == "" {
+		o.session = env.Source.Get("OPENCODE_SESSION_ID")
+	}
+
 	if sessions := agentSessions(env.Source); o.session == "" && len(sessions) != 0 {
 		o.session = sessions[0]
 	}
 
-	if !sessionID.MatchString(o.session) {
+	if !deskSession.MatchString(o.session) {
 		return daemon.Place{}, exit.New(exit.Usage, "--session is an agent session's ID")
 	}
 
@@ -239,22 +253,25 @@ func (o *deskOptions) serve(cmd *cobra.Command, env *Env) error {
 
 	o.stay(cmd, env, desk, in)
 
-	// Whoever waits hears why, and a hook that starts just now still does.
-	time.Sleep(arenaFarewell)
+	// Whoever waits hears why, and a hook that starts just now still does. When
+	// the session is gone, it may be opened again at once and needs this place.
+	if o.running() {
+		time.Sleep(arenaFarewell)
+	}
 
 	return errors.Join(listener.Close(), lock.Release())
 }
 
 // stay keeps the session in the room until it leaves or its process ends.
 func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk, in *io.PipeReader) {
-	ctx, leave := context.WithCancel(cmd.Context())
-	defer leave()
+	ctx, leave := context.WithCancelCause(cmd.Context())
+	defer leave(nil)
 
 	go func() {
 		ticker := time.NewTicker(arenaAlive)
 		defer ticker.Stop()
 
-		for errors.Is(unix.Kill(o.while, 0), unix.EPERM) || unix.Kill(o.while, 0) == nil {
+		for o.running() {
 			select {
 			case <-ctx.Done():
 				return
@@ -262,7 +279,7 @@ func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk, in *i
 			}
 		}
 
-		leave()
+		leave(errSessionGone)
 	}()
 
 	cmd.SetContext(ctx)
@@ -281,6 +298,11 @@ func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk, in *i
 	}
 
 	desk.Left(reason)
+}
+
+// running reports whether the session's process still runs.
+func (o *deskOptions) running() bool {
+	return !errors.Is(unix.Kill(o.while, 0), unix.ESRCH)
 }
 
 func answerAll(ctx context.Context, desk *arena.Desk, listener *net.UnixListener) {
@@ -364,6 +386,10 @@ func (o *deskOptions) wait(cmd *cobra.Command, env *Env) error {
 	reply, err := askDesk(cmd.Context(), place, arena.Request{Op: "wait"})
 	if err != nil || reply.Replaced {
 		return err
+	}
+
+	if reply.Left == errSessionGone.Error() && len(reply.Messages)+len(reply.Notices) == 0 {
+		return errNoDesk
 	}
 
 	_, err = io.WriteString(cmd.OutOrStdout(), told(reply, o.environment))

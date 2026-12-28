@@ -25,6 +25,7 @@ const arenaTimeout = 30 * time.Second
 type arenaHarness struct {
 	name    string
 	program string
+	message string // the flag for the first message, when it takes one
 	// join has the hepos plugin's command that joins from inside a session, by
 	// environment: a harness can load the plugins of both.
 	join map[string]string
@@ -40,6 +41,12 @@ var arenaHarnesses = map[string]arenaHarness{
 		name:    "claude-code",
 		program: "claude",
 		join:    map[string]string{"prod": "/hep:arena join", "qa": "/hep-qa:arena join"},
+	},
+	"opencode": {
+		name:    "opencode",
+		program: "opencode",
+		message: "--prompt",
+		join:    map[string]string{"prod": "@hep-arena join", "qa": "@hep-qa-arena join"},
 	},
 	"pi": {
 		name:    "pi",
@@ -159,7 +166,12 @@ func (o *arenaOptions) join(cmd *cobra.Command, env *Env, args []string) error {
 		join += " --name " + o.name
 	}
 
-	argv := append([]string{harness.program, join}, args...)
+	argv := []string{harness.program}
+	if harness.message != "" {
+		argv = append(argv, harness.message)
+	}
+
+	argv = append(append(argv, join), args...)
 	if err = env.Exec(path, argv); err != nil {
 		return fmt.Errorf("start %s (%s): %w", harness.name, path, err)
 	}
