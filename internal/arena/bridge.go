@@ -51,6 +51,9 @@ var operations = map[string]struct{ method, path string }{
 	"claim":    {http.MethodPost, "/agent-api/task/claim"},
 	"update":   {http.MethodPost, "/agent-api/task/update"},
 	"new-task": {http.MethodPost, "/agent-api/task/new"},
+	"react":    {http.MethodPost, "/agent-api/message/react"},
+	"themes":   {http.MethodGet, "/agent-api/themes"},
+	"theme":    {http.MethodPost, "/agent-api/themes"},
 }
 
 // Bridge keeps one live harness session in a room. It speaks JSON lines to the
