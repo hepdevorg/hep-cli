@@ -13,78 +13,66 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-func (c *brainCommands) promote() *cobra.Command {
-	var (
-		to, match        string
-		stdin, keepLocal bool
-	)
+// brainPromotion is an entry to capture at a wider scope: `hep brain capture
+// --from`.
+type brainPromotion struct {
+	from, to, match string
+	keepLocal       bool
+}
 
-	cmd := &cobra.Command{
-		Use: "promote <path-or-id> --to <scope> --stdin", Short: "Capture a learning or decision at a wider scope",
-		Long: "Read a source and compare it at the destination. Pipe operation_id, session_id, harness, model " +
-			"and a shareable person_statement for decisions as JSON. Without --if-match or source_revision, hep " +
-			"stops after the comparison (exit 4) with the source_revision it read. On reconsideration, resubmit " +
-			"the same request with source_revision, comparison and completed considered entries.",
-		Args: brainArgs(1, 1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if !brainclient.ValidScope(to) || to == "/me" || strings.HasPrefix(to, "/people/") {
-				return exit.New(exit.Usage, "--to must name a shared Brain scope, such as /company")
-			}
-
-			if cmd.Flags().Changed("if-match") {
-				tag, ok := brainclient.QuotedETag(match)
-				if !ok {
-					return errBrainIfMatch
-				}
-
-				match = tag
-			}
-
-			body, err := c.memoryInput(stdin)
-			if err != nil {
-				return err
-			}
-
-			request := brainCapture{KeepLocal: keepLocal}
-			if brainStrictJSON.Unmarshal(body, &request.brainCaptureIntent) != nil || !request.valid() ||
-				!brainclient.ValidID(request.OperationID) || request.SourceRevision < 0 {
-				return exit.New(exit.Usage, "provide operation_id and session_id UUIDs, harness and model")
-			}
-
-			if request.Comparison != "" && request.SourceRevision == 0 && match == "" {
-				return exit.New(exit.Usage, "include source_revision or --if-match when resuming a promotion")
-			}
-
-			run, err := c.run(cmd)
-			if err != nil {
-				return err
-			}
-
-			// Never promote text the author may not have read: without a stated
-			// revision, hep only names the one it read and compares it.
-			unstated := match == "" && request.SourceRevision == 0
-
-			if err := run.promotionSource(cmd, args[0], to, match, &request); err != nil {
-				return err
-			}
-
-			if err := request.validate(true); err != nil {
-				return err
-			}
-
-			if unstated {
-				return run.promotionUnread(cmd, args[0], &request)
-			}
-
-			return run.capture(cmd, &request, nil, true)
-		},
+// promote captures p's source, as Brain has it, at the wider scope.
+func (c *brainCommands) promote(cmd *cobra.Command, p *brainPromotion, stdin bool) error {
+	if !brainclient.ValidScope(p.to) || p.to == "/me" || strings.HasPrefix(p.to, "/people/") {
+		return exit.New(exit.Usage, "--to must name a shared Brain scope, such as /company")
 	}
-	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read the capture intent as JSON from stdin")
-	cmd.Flags().StringVar(&to, "to", "", "Wider destination scope root")
-	cmd.Flags().StringVar(&match, "if-match", "", "Require the source at the revision you read: its ETag or head")
-	cmd.Flags().BoolVar(&keepLocal, "keep-local", false, "Keep the local variant after the wider entry graduates")
 
-	return cmd
+	match := ""
+
+	if cmd.Flags().Changed("if-match") {
+		var ok bool
+		if match, ok = brainclient.QuotedETag(p.match); !ok {
+			return errBrainIfMatch
+		}
+	}
+
+	body, err := c.memoryInput(stdin)
+	if err != nil {
+		return err
+	}
+
+	request := brainCapture{KeepLocal: p.keepLocal}
+	if brainStrictJSON.Unmarshal(body, &request.brainCaptureIntent) != nil || !request.valid() ||
+		!brainclient.ValidID(request.OperationID) || request.SourceRevision < 0 {
+		return exit.New(exit.Usage, "with --from, provide operation_id and session_id UUIDs, harness and model, and "+
+			"leave path and document out")
+	}
+
+	if request.Comparison != "" && request.SourceRevision == 0 && match == "" {
+		return exit.New(exit.Usage, "include source_revision or --if-match when resuming a promotion")
+	}
+
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
+	}
+
+	// Never promote text the author may not have read: without a stated
+	// revision, hep only names the one it read and compares it.
+	unstated := match == "" && request.SourceRevision == 0
+
+	if err := run.promotionSource(cmd, p.from, p.to, match, &request); err != nil {
+		return err
+	}
+
+	if err := request.validate(true); err != nil {
+		return err
+	}
+
+	if unstated {
+		return run.promotionUnread(cmd, p.from, &request)
+	}
+
+	return run.capture(cmd, &request, nil, true)
 }
 
 // promotionUnread compares the source revision hep read and returns it as a

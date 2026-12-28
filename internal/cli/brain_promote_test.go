@@ -63,7 +63,7 @@ func TestBrainPromoteBindsUnmodifiedSourceToWiderComparison(t *testing.T) {
 			t.Error("unexpected promotion operation")
 		}
 	})
-	args := []string{"promote", brainItemPath, "--to", "/company", "--keep-local", "--stdin", "--json"}
+	args := []string{"capture", "--from", brainItemPath, "--to", "/company", "--keep-local", "--stdin", "--json"}
 
 	out, _ := brainExecute(t, env, brainPromote, exit.Conflict, args...)
 	if !strings.Contains(out, `"source_revision":4`) || strings.Contains(out, "Use minor units") || calls.Load() != 2 {
@@ -79,6 +79,26 @@ func TestBrainPromoteBindsUnmodifiedSourceToWiderComparison(t *testing.T) {
 	}
 }
 
+// A draft of its own beside --from, or a promotion's flags without it, is
+// refused: hep never drops one of them and captures the other.
+func TestBrainPromoteTakesOneSource(t *testing.T) {
+	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("a refused capture reached Brain") })
+
+	for _, tc := range []struct {
+		input string
+		args  []string
+	}{
+		{"{" + brainCapture + "}", []string{"--from", brainItemPath, "--to", "/company"}},
+		{brainPromote, []string{"--from", brainItemPath}},
+		{brainPromote, []string{"--from", brainItemPath, "--to", "/me"}},
+		{"{" + brainCapture + "}", []string{"--to", "/company"}},
+		{"{" + brainCapture + "}", []string{"--if-match", `"4"`}},
+		{"{" + brainCapture + "}", []string{"--keep-local"}},
+	} {
+		brainExecute(t, env, tc.input, exit.Usage, append([]string{"capture", "--stdin"}, tc.args...)...)
+	}
+}
+
 func TestBrainPromoteDoesNotCompareAChangedSource(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != brainItemRoute {
@@ -90,6 +110,6 @@ func TestBrainPromoteDoesNotCompareAChangedSource(t *testing.T) {
 		fmt.Fprintf(w, `{"id":%q,"path":%q,"scope":{"path":"/teams/payments"},"revision":5,"document":"new"}`,
 			brainItemID, brainItemPath)
 	})
-	brainExecute(t, env, brainPromote, exit.Conflict, "promote", brainItemID, "--to", "/company", "--stdin",
+	brainExecute(t, env, brainPromote, exit.Conflict, "capture", "--from", brainItemID, "--to", "/company", "--stdin",
 		"--if-match", `"4"`)
 }

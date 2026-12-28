@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,51 +19,10 @@ import (
 )
 
 func (c *brainCommands) proposals() *cobra.Command {
-	var action string
-
-	group := brainGroup("proposals", "Inspect Brain proposal history, comment or withdraw; review in the console")
+	group := brainGroup("proposals", "Comment on a Brain proposal or withdraw yours; `hep brain waiting` lists them")
 	group.Args = noArgs
-	list := &cobra.Command{
-		Use: "list", Short: "List visible proposals", Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			path := "/v1/proposals"
-
-			switch action {
-			case "":
-			case "create", "update", "delete":
-				path += "?action=" + action
-			default:
-				return exit.New(exit.Usage, "use --action create, update or delete")
-			}
-
-			run, err := c.run(cmd)
-			if err != nil {
-				return err
-			}
-
-			entries, err := brainPages(cmd.Context(), run, path, "proposals")
-			if err != nil {
-				return err
-			}
-
-			if jsonOutput(cmd) {
-				return printJSON(cmd, map[string][]json.RawMessage{"proposals": entries})
-			}
-
-			for _, entry := range entries {
-				if err := printBrainProposal(cmd, entry); err != nil {
-					return err
-				}
-			}
-
-			return nil
-		},
-	}
-	list.Flags().StringVar(&action, "action", "", "Filter by create, update or delete")
-	group.AddCommand(list)
 
 	for _, operation := range []struct{ name, help string }{
-		{"show", "Show the proposal, evidence and review history"},
 		{"comment", "Comment on a pending proposal using --stdin"},
 		{"withdraw", "Withdraw your proposal"},
 	} {
@@ -82,6 +43,61 @@ func (c *brainCommands) proposals() *cobra.Command {
 
 	return group
 }
+
+// proposalList is every proposed change the caller can see, decided ones too,
+// that matches action and kind.
+func (r *brainRun) proposalList(ctx context.Context, action, kind string) ([]json.RawMessage, error) {
+	path := "/v1/proposals"
+
+	switch action {
+	case "":
+	case "confirm":
+		// Only an entry is confirmed.
+		return []json.RawMessage{}, nil
+	default:
+		path += "?action=" + action
+	}
+
+	entries, err := brainPages(ctx, r, path, "proposals")
+	if err != nil || kind == "" {
+		return entries, err
+	}
+
+	// Brain filters proposals by action only.
+	return slices.DeleteFunc(entries, func(entry json.RawMessage) bool {
+		var proposal struct {
+			Kind string `json:"kind"`
+		}
+
+		return sonic.Unmarshal(entry, &proposal) == nil && proposal.Kind != kind
+	}), nil
+}
+
+// showProposal prints a proposal with its evidence and review history, as JSON.
+func (c *brainCommands) showProposal(cmd *cobra.Command, id string) error {
+	if !brainclient.ValidID(id) {
+		return errBrainProposalID
+	}
+
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
+	}
+
+	response, err := run.jsonRequest(cmd.Context(), http.MethodGet, "/v1/proposals/"+id, nil)
+	if exit.CodeOf(err) == exit.NotFound {
+		return exit.New(exit.NotFound, "Brain has no proposed change with that ID that you can read; if it is an "+
+			"entry, read it with `hep brain show "+id+"`")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return printJSON(cmd, response.Body)
+}
+
+var errBrainProposalID = exit.New(exit.Usage, "provide a Brain proposal UUID")
 
 func (c *brainCommands) proposalComment() (string, error) {
 	const maxComment = 8192
@@ -105,7 +121,7 @@ func (c *brainCommands) proposalComment() (string, error) {
 
 func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string, stdin bool) error {
 	if !brainclient.ValidID(id) {
-		return exit.New(exit.Usage, "provide a Brain proposal UUID")
+		return errBrainProposalID
 	}
 
 	var body []byte
@@ -133,18 +149,9 @@ func (c *brainCommands) proposal(cmd *cobra.Command, operation, id string, stdin
 		return err
 	}
 
-	method, path := http.MethodGet, "/v1/proposals/"+id
-	if operation != "show" {
-		method, path = http.MethodPost, path+":"+operation
-	}
-
-	response, err := run.jsonRequest(cmd.Context(), method, path, body)
+	response, err := run.jsonRequest(cmd.Context(), http.MethodPost, "/v1/proposals/"+id+":"+operation, body)
 	if err != nil {
 		return err
-	}
-
-	if operation == "show" {
-		return printJSON(cmd, response.Body)
 	}
 
 	return printBrainProposal(cmd, response.Body)

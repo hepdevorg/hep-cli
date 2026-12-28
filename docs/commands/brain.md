@@ -38,8 +38,8 @@ an ID, not a name: see `hep workspaces list --json`. It does not work with `HEP_
 hep brain search "session expiry" --project accounts --limit 5
 hep brain search "session expiry" --project accounts --limit 5 --cursor "$cursor"
 hep brain search "expiry" --history --state accepted,superseded --scope /company
-hep brain related "$item_id" --origin human --changed-since 2026-01-01T00:00:00Z
-hep brain related --stdin --json < draft.txt
+hep brain search --like "$item_id" --origin human --changed-since 2026-01-01T00:00:00Z
+hep brain search --like - --json < draft.txt
 hep brain search "refund" --keyword --all-scopes
 ```
 
@@ -49,10 +49,12 @@ resolution chain; it can't be combined with `--project` or `--scope`. Each hit
 shows its title as data and its state in words. A suspended hit shows its title
 and `STOP: do not follow this entry.`, never its body.
 
-`search` shows effective guidance alongside displaced alternatives. `related`
-also includes other readable states. Give it one item UUID or pipe in a
-plain-text draft (up to 4096 UTF-8 bytes). It doesn't save the draft. Add
-`--history` to include earlier revisions.
+A query finds effective guidance alongside displaced alternatives. `--like`
+instead of a query finds what is like one item (its UUID) or like a plain-text
+draft (`--like -` reads up to 4096 UTF-8 bytes from stdin and doesn't save
+them), and also includes other readable states. It can't be combined with a
+query, `--keyword` or `--all-scopes`. Add `--history` to include earlier
+revisions.
 
 Check `effective` and the reason before using a result. An alternative is not
 current guidance. `match_basis` distinguishes similarity from an explicit
@@ -62,9 +64,9 @@ and ranking signals. `rrf` combines the keyword and vector rankings. Use
 `--json` for the full response. No matches is not proof of absence: try other
 terms or broaden your filters.
 
-Both commands accept either `--project` or repeatable `--scope` (vault roots), `--path`,
+With a query or `--like`, `search` accepts either `--project` or repeatable `--scope` (vault roots), `--path`,
 `--language` and `--kind`, plus `--as-of` (UTC date or RFC3339 instant) and
-`--budget` (estimated tokens). Narrow either search with:
+`--budget` (estimated tokens). Narrow it with:
 
 - `--state` (repeat or separate with commas): accepted, provisional, contested,
   suspended, proposed, rejected, deprecated, superseded, retired, overridden
@@ -93,7 +95,7 @@ hep brain compare --stdin --path /projects/accounts/learnings/expiry.md --json
 This read returns an opaque `comparison` proof and up to five same-kind matches,
 with IDs, revisions, paths, titles, bodies and ranking signals. `mode` is `hybrid`
 or `keyword_only` when semantic matching isn't available. Check keyword-only
-results again when semantic matching returns. Use `related` for broader exploration.
+results again when semantic matching returns. Use `hep brain search --like -` for broader exploration.
 
 `hep brain capture --stdin --compare --json` can do the comparison and write in
 one invocation. Start with an object like this, using your own UUIDs and Markdown:
@@ -111,6 +113,8 @@ one invocation. Start with an object like this, using your own UUIDs and Markdow
 
 A decision also needs a `person_statement` (up to 2048 UTF-8 bytes): the person's
 own words, with permission to share them. Record an inference as a learning.
+`hep brain capture --help` ends with the sections of a decision's `document` (MADR), to
+start one from; save it at `<scope>/decisions/<number>-<title>.md`.
 The session, harness and model identify the work, not your authority.
 
 - When matches need classification, hep exits **4** without recording the draft.
@@ -207,7 +211,7 @@ lists up to three rejected entries that read alike; they refuse nothing.
 Uses accept a shared entry only once somebody gave evidence for it. To back an
 entry that waits, pipe `item_id`, the `revision` you read, `session_id`,
 `harness`, `model` and one to eight pieces of `evidence` to
-`hep brain give-evidence --stdin`; `hep brain give-evidence --help` lists the
+`hep brain report --as support --stdin`; `hep brain report --help` lists the
 fields of each type of evidence and shows an example. hep says how many pieces the entry's
 current text has now; `--json` prints Brain's answer. Evidence is no use and no
 vote: people decide in the Brain console. Brain refuses a piece the entry
@@ -226,11 +230,12 @@ To share a learning or decision more widely, pipe `operation_id`, `session_id`,
 `harness`, `model` and, for a decision, `person_statement` as a JSON object:
 
 ```sh
-hep brain promote /teams/payments/learnings/amounts.md --to /company --stdin --json
+hep brain capture --from /teams/payments/learnings/amounts.md --to /company --stdin --json
 ```
 
-hep fetches the readable source, preserves the canonical Markdown and compares it
-at the wider scope. hep promotes only a source revision you state: pass
+`--from` takes the source's path or ID and `--to` the wider scope; `path` and `document`
+stay out of the input. hep fetches the readable source, preserves the canonical Markdown
+and always compares it at the wider scope. hep promotes only a source revision you state: pass
 `--if-match` with the ETag you read, or `source_revision` in the input. Without
 either, hep stops after the comparison (exit 4) and returns the `source_revision`
 it read; read that revision, then resubmit. Pass `--keep-local` to retain a
@@ -239,13 +244,22 @@ classifications, repeat the command with the same flags, adding `source_revision
 `comparison` and the completed `considered` array to your original input. Inspect
 a changed source before starting another promotion.
 
-For direct `capture`, include `promoted_from` (source UUID), `source_revision`
+Without `--from`, include `promoted_from` (source UUID), `source_revision`
 and optional `keep_local` with the wider path and exact source document. The
 wider candidate must earn its own verified uses.
 
 ## Report Brain evidence
 
-Use `hep brain attest --stdin --json` after checking an actual use against current
+`hep brain report --stdin` reports on one exact revision, and `--as` says what the report is:
+
+| `--as` | The report | Also takes |
+|---|---|---|
+| `used` | The verified outcome of using the revision | `project_id`, `task_id`, `outcome` |
+| `dispute` | An objection to the revision, or to the evidence of one report | `project_id`, `task_id`, optional `attestation_id` |
+| `resolve` | The resolution of an objection | `objection_id`, `action` |
+| `support` | [Evidence for an entry that waits](#give-evidence-for-an-entry-that-waits); no use and no vote | |
+
+Use `hep brain report --as used --stdin --json` after checking an actual use against current
 code, tests or a shareable decision. For example:
 
 ```json
@@ -264,7 +278,7 @@ code, tests or a shareable decision. For example:
 }
 ```
 
-Use the `id` from `hep brain scope show /projects/SLUG --json` as `project_id`,
+Use the `id` from `hep brain scopes /projects/SLUG --json` as `project_id`,
 not a repository name. Reuse the task UUID
 across retries and deferred checks. `upheld` means verified success, `disputed`
 means a counterexample, `not_applicable` records a local exception, and
@@ -277,14 +291,16 @@ or `person_statement`. Give each a `repo`, `ref`, optional HTTPS `url` and a
 single-line `result` (up to 256 bytes). Use a distinct run ID for a command,
 not the command or its output. An optional single-line `note` can add context.
 
-The other evidence commands take the same `item_id`, `revision`, `session_id`,
-`harness`, `model`, `evidence` and optional `note` via `--stdin`. Omit `outcome`.
+`--as dispute` and `--as resolve` take the same `item_id`, `revision`, `session_id`,
+`harness`, `model`, `evidence` and optional `note`. Omit `outcome`.
 
-- `hep brain challenge` also needs `project_id` and `task_id`. Add `attestation_id`
-  to challenge specific evidence rather than the guidance.
-- `hep brain findings` records a machine finding, not a person's vote.
-- `hep brain resolve-objection` needs `objection_id` and an authorized `action`:
+- `--as dispute` also needs `project_id` and `task_id`. Add `attestation_id`
+  to dispute specific evidence rather than the guidance.
+- `--as resolve` needs `objection_id` and an authorized `action`:
   `retract`, `correct`, `rule`, `void`, `verify` or `dismiss`.
+
+`hep brain findings --stdin` records a machine finding with the same fields as `--as resolve`,
+without `objection_id` and `action`. It is not a person's vote and needs an automation key.
 
 ## Brain health
 
@@ -367,9 +383,8 @@ If the entry changed since you read it (exit 4), or Brain needs to know which
 revision you read, nothing was saved: look at it with `hep brain show`, then
 make your change again from its new ETag. hep never retries these on its own.
 
-For ordinary shared changes, use [capture](#compare-and-capture), not `write`. For example,
-complete the template from `hep brain decision new --scope /projects/accounts`,
-then include it in a capture with the person's shareable statement.
+For ordinary shared changes, use [capture](#compare-and-capture), not `write`. For a personal
+decision, `write` takes the sections that `hep brain capture --help` shows.
 
 To propose a mandatory change to an **already accepted learning**, use `edit`
 or `write` with the exact revision (`--if-match '"4"'`). A pending proposal
@@ -409,7 +424,7 @@ down the same kind of change to that entry, Brain refuses it (exit 4) unless
 your evidence is new to the entry and to every rejected request like it (the
 entry itself doesn't count), and hep says who, when and why. If you already
 asked for the same change to this version of the entry and it still waits,
-Brain refuses it too (exit 4); find it with `hep brain proposals list`. A change
+Brain refuses it too (exit 4); find it with `hep brain waiting`. A change
 to mandatory guidance with `write`, `edit` or a delete, from outside the Brain
 console and with any sign-in, is told to be proposed instead, or made in the
 console (exit 2). An entry that
@@ -417,10 +432,10 @@ doesn't exist or that you can't read exits 3; one that isn't in force exits 4
 (a withdrawn or suspended rule needs `restore`). A Brain without proposals
 exits 6; use `edit` or `write --if-match` there.
 
-`hep brain proposals list` follows all pages. Add `--action create`, `update`
-or `delete` to filter, or `--json` for the combined results.
-`hep brain proposals show ID` prints full JSON, including historical group
-evidence and review history. Pipe a plain-text comment of at most 8192 UTF-8
+`hep brain waiting --all` lists every proposal you can see, decided ones too, and
+`hep brain waiting ID` prints one as full JSON, including historical group
+evidence and review history; see [What waits for a person](#what-waits-for-a-person).
+Pipe a plain-text comment of at most 8192 UTF-8
 bytes to `hep brain proposals comment ID --stdin`. Authors can use
 `hep brain proposals withdraw ID` to withdraw their own proposal.
 
@@ -453,15 +468,19 @@ and so on), how many objections and pieces of evidence it has, whether a person
 rejected it before, and the console link where it is decided. For an entry that
 agents haven't used enough yet, it names the `hep brain show` command that says
 what their uses still need. It follows all
-pages; `--action` and `--kind` filter, and `--json` prints the items Brain
-returned.
+pages; `--action create`, `update`, `delete` or `confirm` and `--kind decision` or
+`learning` filter, and `--json` prints the items Brain returned, as `{"items": […]}`.
+
+`hep brain waiting --all` also lists every proposed change you can see, those people accepted,
+rejected or withdrew too, with the same filters; `--json` adds them as `"proposals": […]`, each as
+Brain has it. `hep brain waiting ID` prints one proposed change as JSON, with its evidence and review
+history. An entry isn't a proposed change: read it with `hep brain show ID`.
 
 hep never decides. People decide in the Brain console, in their own session: a
 workspace owner or admin can accept or reject any of these, over any waiting
 time, objection or change request, and maintainers also approve or reject
 proposed changes. No command, key or agent can do it for them. A Brain that
-doesn't list what waits yet exits 3; use `hep brain proposals list` or the
-console.
+doesn't list what waits yet exits 3; use the console.
 
 ## Brain dreaming
 
@@ -484,15 +503,12 @@ UTF-8 bytes, without control characters or leading or trailing whitespace.
 
 ```sh
 hep brain ls /me/learnings
-hep brain cat /me/learnings/note.md
+hep brain show /me/learnings/note.md --raw
 hep brain show /me/learnings/note.md --revisions --backlinks
 hep brain show "$item_id" --revision 2
-hep brain scope tree
+hep brain scopes
+hep brain scopes /projects/accounts
 ```
-
-`hep brain cat` takes the absolute vault path of a `.md` entry (`hep brain ls` lists them) and
-prints its Markdown exactly as stored; `--json` returns `{"markdown": …}`. It doesn't print the
-ETag you need to replace the entry: use `hep brain show` for that.
 
 `hep brain show` takes an item ID or a `.md` path and prints the title, path, ID, state,
 revision, ETag and text. For an entry that waits, it adds what agents' uses still need before they
@@ -504,20 +520,24 @@ one. `--revisions` adds the revision history and `--backlinks` the entries you c
 to this one, both in full. `--json` prints the item with `etag`, plus `revisions` and `backlinks`
 when asked for.
 
-`hep brain scope tree` lists the scopes you can read, indented under their parents, each with how
-you have access to it. `--json` returns `{"scopes": […]}`.
+`hep brain show PATH --raw` takes the absolute vault path of a `.md` entry (`hep brain ls` lists
+them) and prints its current Markdown exactly as stored, and nothing else; with `--json` it returns
+`{"markdown": …}`. It doesn't print the ETag you need to replace the entry, and takes no ID,
+`--revision`, `--revisions` or `--backlinks`.
+
+`hep brain scopes` lists the scopes you can read, indented under their parents, each with how
+you have access to it. `--json` returns `{"scopes": […]}`. `hep brain scopes PATH` shows one, with its
+ID, revision and access; `--json` returns that scope alone. One you can't read exits 3.
 
 ## Retrieve context and recall
 
 ```sh
-hep brain context --project accounts --path internal/auth/session.go --language go
+hep brain recall --project accounts --path internal/auth/session.go --language go
 hep brain recall "session expiry" --kind decision,learning --budget 4000
 ```
 
-`hep brain context` and `hep brain recall` print the memory Brain assembles for you as text;
-`--json` prints the whole response. They differ only in how you give the query:
-`hep brain context` takes `--query TEXT`, `hep brain recall` takes it as an optional argument.
-Both accept:
+`hep brain recall` prints the memory Brain assembles for you as text; `--json` prints the whole
+response. With a query it includes what is relevant to it; without one, what applies anyway. It accepts:
 
 | Flag | Meaning |
 |---|---|
@@ -553,10 +573,31 @@ changes are left out and counted on stderr. A failed export leaves no output.
 ## Import Markdown
 
 ```sh
-hep brain import obsidian ~/vault --map brain-map.yaml
-hep brain import repo . --map brain-map.yaml
-hep brain import adr https://github.com/acme/accounts --dir docs/adr --scope /projects/accounts
+hep brain import ~/vault --map brain-map.yaml
+hep brain import . --as repo --map brain-map.yaml
+hep brain import https://github.com/acme/accounts --dir docs/adr --scope /projects/accounts
 ```
+
+A source is one of three kinds:
+
+| `--as` | The source | What hep reads |
+|---|---|---|
+| `obsidian` | A local vault directory | The files on disk, without names starting with `.` |
+| `repo` | A GitHub repository: the root of a local checkout with a `github.com` origin, or an `https://github.com/OWNER/REPO` URL | The files committed at `HEAD`, not your uncommitted changes |
+| `adr` | A repository, as for `repo` | The same, every mapped file as a decision record |
+
+hep looks which one it is, and says on stderr what it took the source for:
+
+- `--dir` with `--scope` means `adr`.
+- A directory that is no Git checkout is `obsidian`.
+- A repository with a `--map` that has a `learning` or `preference` is `repo`, since decision records take
+  only decisions.
+
+Where two fit, hep imports nothing, exits 2 and asks for `--as`: a repository whose `--map` names only
+decisions or no kind (`repo` or `adr`), and a vault kept in Git (a directory with both `.obsidian` and
+`.git`). `--as` also decides where hep would take the source for something else, such as `--as obsidian`
+for a checkout's files as they are on disk. `repo` and `adr` need Git. A URL is cloned without your Git
+credentials, so use a local checkout for a private repository.
 
 `--map` names a YAML file that says which source directory goes to which scope:
 
@@ -571,15 +612,8 @@ Directories must be distinct. `scope: /me` imports into your personal memory. A 
 before it took `/me` in imports gets your personal scope by its path instead; with a scoped key
 rather than your sign-in, hep finds it only once you have one personal note there (`hep brain
 write /me/learnings/NAME.md`). A refused import names the field, with each file's own path.
-`hep brain import obsidian` and
-`hep brain import repo` require `--map`. `hep brain import adr` takes `--map`, or `--dir` and
-`--scope` together (imported as decisions), not both.
-
-- `hep brain import obsidian` reads a local vault directory and skips names starting with `.`.
-- `hep brain import repo` and `hep brain import adr` need Git, and take the root of a local
-  checkout with a `github.com` origin or an `https://github.com/OWNER/REPO` URL. They read the
-  files committed at `HEAD`, not your uncommitted changes. A URL is cloned without your Git
-  credentials, so use a local checkout for a private repository.
+`--dir` and `--scope` together import one directory of decision records without a `--map`; they
+don't go with one.
 
 Only `.md` and `.markdown` files in mapped directories are sent, as UTF-8. A symlink (or, from
 Git, a submodule) in a mapped directory is refused. One import takes up to 256 files of at most
@@ -736,7 +770,7 @@ check them before relying on them. Shared instructions
 come only from `/company` and the selected project. Access restrictions still
 apply. Anyone who can read the checkout can read the files you commit.
 
-Use `hep brain context --project accounts`, `hep brain recall --project accounts`
+Use `hep brain recall --project accounts`
 or `hep brain search --project accounts "session expiry"` to query one project
 alongside your other applicable scopes. Without `--project`, these commands use
 general resolution, including company-owned projects, not the checkout's config.

@@ -62,7 +62,7 @@ func brainExecute(t *testing.T, env cli.Env, input string, want exit.Code, args 
 	return out.String(), stderr.String()
 }
 
-func TestBrainVaultListAndCat(t *testing.T) {
+func TestBrainVaultListAndRaw(t *testing.T) {
 	const (
 		raw    = "---\r\ntitle: café\r\n---\r\nno final newline"
 		opaque = "a+/=&?"
@@ -106,9 +106,9 @@ func TestBrainVaultListAndCat(t *testing.T) {
 		t.Fatalf("list = %q", out)
 	}
 
-	out, _ = brainExecute(t, env, "", exit.OK, "cat", "/me/learnings/note.md")
+	out, _ = brainExecute(t, env, "", exit.OK, "show", "/me/learnings/note.md", "--raw")
 	if out != raw {
-		t.Fatalf("cat = %q", out)
+		t.Fatalf("show --raw = %q", out)
 	}
 }
 
@@ -344,7 +344,7 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 
 	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
 
-	_, stderr, code := f.run("", "--qa", "brain", "cat", path)
+	_, stderr, code := f.run("", "--qa", "brain", "show", path, "--raw")
 	if code != int(exit.Auth) || !strings.Contains(stderr, "hep login --env qa") {
 		t.Fatalf("missing shared sign-in advice: %d, %s", code, stderr)
 	}
@@ -356,11 +356,11 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 		t.Fatal("device authorization did not use the shared grant")
 	}
 
-	if out := f.mustRun("", "--qa", "brain", "cat", path); out != "note" || reads.Load() != 2 {
+	if out := f.mustRun("", "--qa", "brain", "show", path, "--raw"); out != "note" || reads.Load() != 2 {
 		t.Fatal("Brain did not recover a rejected access token")
 	}
 
-	if out := f.mustRun("", "--qa", "brain", "scope", "tree"); !strings.Contains(out, "/me") {
+	if out := f.mustRun("", "--qa", "brain", "scopes"); !strings.Contains(out, "/me") {
 		t.Fatal("could not read Brain scopes on the shared sign-in")
 	}
 
@@ -386,7 +386,7 @@ func TestBrainVaultUsesSharedSignIn(t *testing.T) {
 
 	f.mustRun("", "--qa", "logout")
 
-	if _, _, code = f.run("", "--qa", "brain", "cat", path); code != int(exit.Auth) ||
+	if _, _, code = f.run("", "--qa", "brain", "show", path, "--raw"); code != int(exit.Auth) ||
 		f.issuer.revokes.Load() != 1 || len(f.ring.secrets) != 0 || reads.Load() != 2 {
 		t.Fatal("shared logout did not revoke and remove access to Brain")
 	}
@@ -410,7 +410,7 @@ func TestBrainGrantIsolation(t *testing.T) {
 	f.login()
 
 	for range 2 {
-		out, stderr, code := f.run("", "brain", "cat", brainItemPath)
+		out, stderr, code := f.run("", "brain", "show", brainItemPath, "--raw")
 		if code != int(exit.Auth) || out != "" || !strings.Contains(stderr, "hep workspaces use") {
 			t.Fatalf("no Brain grant: %d, %s", code, stderr)
 		}
@@ -422,7 +422,7 @@ func TestBrainGrantIsolation(t *testing.T) {
 
 	f.issuer.refuse(hepAudiences[:len(hepAudiences)-1]...)
 
-	if out := f.mustRun("", "brain", "cat", brainItemPath); out != "granted" ||
+	if out := f.mustRun("", "brain", "show", brainItemPath, "--raw"); out != "granted" ||
 		f.issuer.redemptions.Load() != 1 || f.issuer.refreshes.Load() != 3 || f.issuer.revokes.Load() != 0 {
 		t.Fatal("a newly enabled hepos Brain required another approval")
 	}
@@ -453,27 +453,27 @@ func TestBrainKeyAndSessionBelongToTheirOrigins(t *testing.T) {
 	f.env = config.Source{"HEP_BRAIN_API_URL": server.URL}
 	f.login()
 	f.mustRun(brainFixtureKey, "key", "store", "brain", "--key-stdin")
-	f.mustRun("", "brain", "cat", brainItemPath)
+	f.mustRun("", "brain", "show", brainItemPath, "--raw")
 
 	f.env["HEP_BRAIN_API_URL"] = other.URL
 
-	if _, _, code := f.run("", "brain", "cat", brainItemPath); code != int(exit.Auth) {
+	if _, _, code := f.run("", "brain", "show", brainItemPath, "--raw"); code != int(exit.Auth) {
 		t.Fatal("Brain accepted a sign-in or key for the wrong API origin")
 	}
 
 	f.env["HEP_BRAIN_API_URL"] = server.URL
 	f.env["HEP_ISSUER_URL"] = other.URL
 
-	if _, _, code := f.run("", "brain", "cat", brainItemPath); code != int(exit.Auth) {
+	if _, _, code := f.run("", "brain", "show", brainItemPath, "--raw"); code != int(exit.Auth) {
 		t.Fatal("Brain accepted a sign-in or key for the wrong issuer")
 	}
 
 	delete(f.env, "HEP_ISSUER_URL")
 	f.mustRun("", "logout")
-	f.mustRun("", "brain", "cat", brainItemPath)
+	f.mustRun("", "brain", "show", brainItemPath, "--raw")
 	f.mustRun("", "key", "remove", "brain")
 
-	if _, _, code := f.run("", "brain", "cat", brainItemPath); code != int(exit.Auth) ||
+	if _, _, code := f.run("", "brain", "show", brainItemPath, "--raw"); code != int(exit.Auth) ||
 		f.issuer.refreshes.Load() != 0 || reads.Load() != 2 {
 		t.Fatal("shared logout or key removal affected the wrong credential")
 	}
@@ -538,7 +538,7 @@ func TestBrainVaultDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
 	})
 
-	brainExecute(t, env, "", exit.Failure, "cat", "/me/learnings/note.md")
+	brainExecute(t, env, "", exit.Failure, "show", "/me/learnings/note.md", "--raw")
 }
 
 func TestBrainSharedWriteRequiresCapture(t *testing.T) {
@@ -565,14 +565,14 @@ func TestBrainVaultCredentialErrors(t *testing.T) {
 	})
 	path := "/me/learnings/note.md"
 
-	out, stderr := brainExecute(t, env, "", exit.Auth, "--json", "cat", path)
+	out, stderr := brainExecute(t, env, "", exit.Auth, "--json", "show", path, "--raw")
 	if out != "" || !strings.Contains(stderr, `"code":"auth"`) {
 		t.Fatalf("unexpected JSON error: %s %s", out, stderr)
 	}
 
 	env.Source["HEP_BRAIN_API_KEY"] = "wrong-credential"
 
-	_, stderr = brainExecute(t, env, "", exit.Auth, "cat", path)
+	_, stderr = brainExecute(t, env, "", exit.Auth, "show", path, "--raw")
 	if calls.Load() != 1 || strings.Contains(stderr, "wrong-credential") {
 		t.Fatal("malformed key was sent or exposed")
 	}

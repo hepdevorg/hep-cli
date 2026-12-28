@@ -259,7 +259,7 @@ func TestBrainPromoteWithoutARevisionStopsAfterComparing(t *testing.T) {
 	})
 
 	out, stderr := brainExecute(t, env, brainPromote, exit.Conflict,
-		"promote", brainItemPath, "--to", "/company", "--stdin", "--json")
+		"capture", "--from", brainItemPath, "--to", "/company", "--stdin", "--json")
 	if calls.Load() != 2 || !strings.Contains(out, `"status":"needs_reconsideration"`) ||
 		!strings.Contains(out, `"source_revision":4`) || !strings.Contains(stderr, "nothing was saved") {
 		t.Fatalf("calls=%d out=%s stderr=%s", calls.Load(), out, stderr)
@@ -431,7 +431,7 @@ func TestBrainLocalTagMismatchNamesBothReasons(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"confirm", revisionPath, "--if-match", `"3"`},
-		{"promote", brainItemPath, "--to", "/company", "--stdin", "--if-match", `"4"`},
+		{"capture", "--from", brainItemPath, "--to", "/company", "--stdin", "--if-match", `"4"`},
 	} {
 		_, stderr := brainExecute(t, env, brainPromote, exit.Conflict, args...)
 		if !strings.Contains(stderr, "doesn't match the current one") ||
@@ -659,7 +659,7 @@ func TestBrainImportNamesWithdrawnEntriesItReplaced(t *testing.T) {
 			`"created_at":"2026-12-23T19:00:00Z","withdrawn":[%q,%q,"not an id"]}`, revisionID, revisionID, other)
 	})
 
-	out, _ := brainExecute(t, env, "", exit.OK, "import", "obsidian", vault, "--map", mapping)
+	out, _ := brainExecute(t, env, "", exit.OK, "import", vault, "--map", mapping)
 	for _, want := range []string{"2 created", "hep brain show " + revisionID, "hep brain show " + other} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q: %s", want, out)

@@ -52,7 +52,7 @@ func TestBrainProposeSendsTheProposalAndWaits(t *testing.T) {
 	out, _ := brainExecute(t, env, proposeInput, exit.Waiting, "propose", "--stdin")
 	if !strings.Contains(out, "Brain proposal "+proposeID+" (pending)") ||
 		!strings.Contains(out, "hep never decides") ||
-		!strings.Contains(out, "hep brain proposals show "+proposeID) ||
+		!strings.Contains(out, "hep brain waiting "+proposeID) ||
 		!strings.Contains(out, "Decide in the console: "+link+"\n") {
 		t.Errorf("out=%s", out)
 	}
@@ -123,7 +123,7 @@ func TestBrainProposeRefusals(t *testing.T) {
 				// The person's words stay as they wrote them; hep's own command
 				// runs where this one ran.
 				"A change to /company/learnings/amounts.md was rejected by a workspace owner on 2026-12-22, " +
-					"saying: Keep it advisory; use `hep publish push`. Read it with `hep brain proposals show " +
+					"saying: Keep it advisory; use `hep publish push`. Read it with `hep brain waiting " +
 					proposeID + " --env qa`.",
 				"Nothing was saved", "new since the rejection",
 				// brains#91 bc47eb0: new to the entry and to every rejected request like it.
@@ -134,7 +134,7 @@ func TestBrainProposeRefusals(t *testing.T) {
 		{
 			// brains#91 bc47eb0: the same author's request for this version still waits.
 			"already asked", `{"code":"exists"}`, http.StatusConflict, exit.Conflict,
-			[]string{"you already asked for such a change", "nothing new was saved", "hep brain proposals list"},
+			[]string{"you already asked for such a change", "nothing new was saved", "hep brain waiting"},
 		},
 		{
 			"evidence required", `{"code":"evidence_required","problems":[{"field":"evidence"}]}`,

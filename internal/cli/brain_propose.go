@@ -149,7 +149,7 @@ func printBrainProposed(cmd *cobra.Command, data []byte) error {
 			terminalText(
 				proposal.State,
 			),
-			commandHint(cmd, "hep brain proposals show "+proposal.ID),
+			commandHint(cmd, "hep brain waiting "+proposal.ID),
 			where,
 		); err != nil {
 			return err

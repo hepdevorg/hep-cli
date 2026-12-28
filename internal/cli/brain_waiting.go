@@ -58,16 +58,32 @@ const brainNeverDecides = "hep never decides. People decide in the Brain console
 	"for any of these, and maintainers for proposed changes."
 
 func (c *brainCommands) waiting() *cobra.Command {
-	var action, kind string
+	var (
+		action, kind string
+		all          bool
+	)
 
 	cmd := &cobra.Command{
-		Use:   "waiting",
-		Short: "List what waits for a person to decide, why, and where to decide it",
+		Use:   "waiting [id]",
+		Short: "List what waits for a person to decide, why, and where to decide it, or show one proposed change",
 		Long: "List the shared entries and proposed changes that wait for a person, why each isn't accepted yet, " +
-			"and the console link to decide it. hep never decides: people decide in the Brain console, a " +
-			"workspace owner or admin for any of these and maintainers for proposed changes.",
-		Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+			"and the console link to decide it. --all adds every proposed change you can see, also those people " +
+			"decided. With the ID of a proposed change, print it as JSON with its evidence and review history. " +
+			"hep never decides: people decide in the Brain console, a workspace owner or admin for any of these " +
+			"and maintainers for proposed changes.",
+		Args: brainArgs(0, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if all || action != "" || kind != "" {
+					return exit.New(
+						exit.Usage,
+						"an ID shows one proposed change; use it without --all, --action and --kind",
+					)
+				}
+
+				return c.showProposal(cmd, args[0])
+			}
+
 			query := url.Values{"pending": {"1"}}
 
 			switch action {
@@ -93,16 +109,27 @@ func (c *brainCommands) waiting() *cobra.Command {
 
 			entries, err := brainPages(cmd.Context(), run, "/v1/waiting?"+query.Encode(), "items")
 			if exit.CodeOf(err) == exit.NotFound {
-				return exit.New(exit.NotFound, "this Brain doesn't list what waits yet; use `hep brain proposals "+
-					"list`, or the Brain console")
+				return exit.New(exit.NotFound, "this Brain doesn't list what waits yet; use the Brain console")
 			}
 
 			if err != nil {
 				return err
 			}
 
+			var proposals []json.RawMessage
+			if all {
+				if proposals, err = run.proposalList(cmd.Context(), action, kind); err != nil {
+					return err
+				}
+			}
+
 			if jsonOutput(cmd) {
-				return printJSON(cmd, map[string][]json.RawMessage{"items": entries})
+				lists := map[string][]json.RawMessage{"items": entries}
+				if all {
+					lists["proposals"] = proposals
+				}
+
+				return printJSON(cmd, lists)
 			}
 
 			items := make([]brainWaitingItem, len(entries))
@@ -112,9 +139,22 @@ func (c *brainCommands) waiting() *cobra.Command {
 				}
 			}
 
-			return printBrainWaiting(cmd, items, action != "" || kind != "")
+			if err = printBrainWaiting(cmd, items, action != "" || kind != ""); err != nil || len(proposals) == 0 {
+				return err
+			}
+
+			fmt.Fprintln(cmd.OutOrStdout(), "\nEvery proposed change, decided or not:")
+
+			for _, proposal := range proposals {
+				if err = printBrainProposal(cmd, proposal); err != nil {
+					return err
+				}
+			}
+
+			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&all, "all", false, "Also list every proposed change you can see, decided or not")
 	cmd.Flags().StringVar(&action, "action", "", "Only create, update, delete or confirm")
 	cmd.Flags().StringVar(&kind, "kind", "", "Only decisions or learnings")
 

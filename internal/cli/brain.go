@@ -63,36 +63,28 @@ func brainCommand(env *Env) *cobra.Command {
 		"(see hep workspaces list --json); exit 10 when the credential is for another one")
 	group.AddCommand(
 		c.list(),
-		c.cat(),
 		c.edit(),
 		c.write(),
 		c.reads(),
-		c.scope(),
+		c.scopes(),
 		c.category(),
 		c.show(),
 		c.proposals(),
 		c.waiting(),
-		c.retrieve("context", "Assemble effective Brain context"),
-		c.retrieve("recall", "Recall relevant Brain memory"),
+		c.recall(),
 		c.search(),
-		c.related(),
-		c.memory("compare", "Compare a shared Markdown draft with readable Brain entries"),
-		c.memory("capture", "Record, link or isolate a shared Brain draft"),
-		c.memory("attest", "Report the verified outcome of using a Brain revision"),
-		c.memory("challenge", "Dispute a Brain revision or the evidence for an attestation"),
-		c.memory("findings", "Report a machine finding with an automation key, without casting a vote"),
-		c.memory("resolve-objection", "Resolve a Brain objection with evidence"),
+		c.compare(),
+		c.capture(),
+		c.report(),
+		c.findings(),
 		c.activity(),
 		c.revertPreview(),
-		c.promote(),
 		c.propose(),
-		c.giveEvidence(),
 		c.lifecycle("retire", "Retire a personal item without erasing its history"),
 		c.lifecycle("restore", "Restore a retired personal item by stable ID"),
 		c.lifecycle("confirm", "Confirm that an item is still true"),
 		c.health(),
-		c.decision(),
-		c.imports(),
+		c.importMarkdown(),
 		c.exports(),
 		c.renderCredentials(),
 		c.api(),
@@ -525,37 +517,28 @@ func (r *brainRun) document(ctx context.Context, path string) (brainclient.Docum
 	)
 }
 
-func printBrainMarkdownJSON(cmd *cobra.Command, markdown string) error {
-	return printJSON(cmd, struct {
-		Markdown string `json:"markdown"`
-	}{markdown})
-}
-
-func (c *brainCommands) cat() *cobra.Command {
-	return &cobra.Command{
-		Use:   "cat <path>",
-		Short: "Print canonical Markdown verbatim or as the markdown field with --json",
-		Args:  brainPathArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			run, err := c.run(cmd)
-			if err != nil {
-				return err
-			}
-
-			doc, err := run.document(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-
-			if jsonOutput(cmd) {
-				return printBrainMarkdownJSON(cmd, string(doc.Markdown))
-			}
-
-			_, err = cmd.OutOrStdout().Write(doc.Markdown)
-
-			return err
-		},
+// showRaw prints the Markdown at path as Brain stores it, byte for byte, or as
+// the markdown field with --json.
+func (c *brainCommands) showRaw(cmd *cobra.Command, path string) error {
+	run, err := c.run(cmd)
+	if err != nil {
+		return err
 	}
+
+	doc, err := run.document(cmd.Context(), path)
+	if err != nil {
+		return err
+	}
+
+	if jsonOutput(cmd) {
+		return printJSON(cmd, struct {
+			Markdown string `json:"markdown"`
+		}{string(doc.Markdown)})
+	}
+
+	_, err = cmd.OutOrStdout().Write(doc.Markdown)
+
+	return err
 }
 
 func (c *brainCommands) edit() *cobra.Command {
@@ -698,7 +681,8 @@ func (c *brainCommands) write() *cobra.Command {
 		Use:   "write <path>",
 		Short: "Write personal Markdown or propose a mandatory change to an accepted learning",
 		Long: "Pipe Markdown to write personal memory or propose a mandatory change for console review. " +
-			"For shared decisions and learnings, use `hep brain capture --stdin --compare`.",
+			"For shared decisions and learnings, use `hep brain capture --stdin --compare`; its --help has the " +
+			"sections of a decision, also for a personal one.",
 		Args: brainPathArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if cmd.Flags().Changed("idempotency-key") && !validBrainKey(key) {

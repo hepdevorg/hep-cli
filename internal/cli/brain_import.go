@@ -61,58 +61,111 @@ var errBrainImportLimit = exit.New(
 	"Brain import exceeds its file count or size limit; split the mapping into smaller imports",
 )
 
-func (c *brainCommands) imports() *cobra.Command {
-	group := brainGroup("import", "Import Markdown with explicit Brain scope mapping")
+// The kinds of Markdown source Brain imports from.
+const (
+	importObsidian = "obsidian"
+	importRepo     = "repo"
+	importADR      = "adr"
+)
 
-	for _, kind := range []string{"obsidian", "repo", "adr"} {
-		var (
-			mapFile, dir, scope string
-			matches             []string
-		)
+func (c *brainCommands) importMarkdown() *cobra.Command {
+	var (
+		as, mapFile, dir, scope string
+		matches                 []string
+	)
 
-		cmd := &cobra.Command{
-			Use: kind + " <source>", Short: brainImportShort[kind], Long: brainImportShort[kind] + ".\n\n" +
-				brainImportSources[kind] + "\n\n" + brainImportMapHelp + "\n\n" + brainImportRemembers,
-			Args: brainArgs(1, 1),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				var mapping []brainImportMapping
+	cmd := &cobra.Command{
+		Use: "import <source>", Short: "Import a vault's or a repository's Markdown into the Brain scopes you name",
+		Long: brainImportKinds + "\n\n" + brainImportMapHelp + "\n\n" + brainImportRemembers,
+		Args: brainArgs(1, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("as") && as != importObsidian && as != importRepo && as != importADR {
+				return exit.New(exit.Usage, "--as must be obsidian, repo or adr")
+			}
 
-				switch {
-				case mapFile != "" && dir == "" && scope == "":
-					var err error
+			var mapping []brainImportMapping
 
-					mapping, err = readBrainImportMap(mapFile)
-					if err != nil {
-						return err
-					}
-				case kind == "adr" && mapFile == "" && dir != "" && scope != "":
-					mapping = []brainImportMapping{{Directory: dir, Scope: scope, Kind: "decision"}}
-				default:
-					return exit.New(exit.Usage, "provide --map; ADR imports can instead use --dir and --scope together")
-				}
+			switch {
+			case mapFile != "" && dir == "" && scope == "":
+				var err error
 
-				stated, err := brainImportStated(matches)
+				mapping, err = readBrainImportMap(mapFile)
 				if err != nil {
 					return err
 				}
+			case (as == "" || as == importADR) && mapFile == "" && dir != "" && scope != "":
+				as, mapping = importADR, []brainImportMapping{{Directory: dir, Scope: scope, Kind: "decision"}}
+			default:
+				return exit.New(exit.Usage, "provide --map; for decision records (adr) you can instead use --dir and "+
+					"--scope together")
+			}
 
-				return c.runImport(cmd, kind, args[0], mapping, stated)
-			},
-		}
-		cmd.Flags().StringVar(&mapFile, "map", "", "YAML mappings from source directories to Brain scopes")
+			stated, err := brainImportStated(matches)
+			if err != nil {
+				return err
+			}
 
-		cmd.Flags().StringArrayVar(&matches, "if-match", nil, "Replace an entry at the revision you read: its ETag or "+
-			"head from hep brain show. Repeat it for each entry")
+			if as == "" {
+				if as, err = brainImportKind(args[0], mapping); err != nil {
+					return err
+				}
 
-		if kind == "adr" {
-			cmd.Flags().StringVar(&dir, "dir", "", "Repository directory containing decisions")
-			cmd.Flags().StringVar(&scope, "scope", "", "Destination scope for the ADR directory")
-		}
+				fmt.Fprintln(cmd.ErrOrStderr(), "hep: importing "+brainImportSaid[as])
+			}
 
-		group.AddCommand(cmd)
+			return c.runImport(cmd, as, args[0], mapping, stated)
+		},
 	}
 
-	return group
+	flags := cmd.Flags()
+	flags.StringVar(&as, "as", "", "What the source is: obsidian, repo or adr (default: what hep sees it is)")
+	flags.StringVar(&mapFile, "map", "", "YAML mappings from source directories to Brain scopes")
+	flags.StringArrayVar(&matches, "if-match", nil, "Replace an entry at the revision you read: its ETag or "+
+		"head from hep brain show. Repeat it for each entry")
+	flags.StringVar(&dir, "dir", "", "Repository directory containing decisions (adr)")
+	flags.StringVar(&scope, "scope", "", "Destination scope for the --dir directory (adr)")
+
+	return cmd
+}
+
+var brainImportSaid = map[string]string{
+	importObsidian: "the files of a local vault (--as obsidian)",
+	importRepo:     "the committed Markdown of a repository (--as repo)",
+}
+
+// brainImportKind is what source, imported with mappings, can only be. Where
+// two kinds fit, the person says which with --as: Brain reads a repository's
+// files as decisions with adr only, and a vault's as they are on disk.
+func brainImportKind(source string, mappings []brainImportMapping) (string, error) {
+	remote := strings.Contains(source, "://")
+	if !remote {
+		if info, err := os.Lstat(source); err != nil || !info.IsDir() {
+			return "", errBrainPath
+		}
+
+		has := func(name string) bool {
+			_, err := os.Lstat(filepath.Join(source, name))
+
+			return err == nil
+		}
+
+		switch {
+		case !has(".git"):
+			return importObsidian, nil
+		case has(".obsidian"): // Obsidian keeps a vault's settings there.
+			return "", exit.New(exit.Usage, "the source is an Obsidian vault and a Git checkout: use --as obsidian to "+
+				"import the files on disk, or --as repo or --as adr to import what is committed")
+		}
+	}
+
+	// Decision records take only decisions.
+	if slices.ContainsFunc(mappings, func(m brainImportMapping) bool { return m.Kind != "" && m.Kind != "decision" }) {
+		return importRepo, nil
+	}
+
+	return "", exit.New(exit.Usage, "a repository's Markdown can be imported two ways: use --as adr when every "+
+		"mapped file is a decision record, else --as repo (or --as obsidian for a local directory's files as they "+
+		"are on disk)")
 }
 
 func (r *brainRun) sendImport(cmd *cobra.Command, request *brainImportRequest) (brainclient.JSONResult, error) {
@@ -130,19 +183,17 @@ func (r *brainRun) sendImport(cmd *cobra.Command, request *brainImportRequest) (
 
 func brainImportsIntoMe(mapping brainImportMapping) bool { return mapping.Scope == "/me" }
 
-var brainImportShort = map[string]string{
-	"obsidian": "Import a local Obsidian vault's Markdown into the Brain scopes --map names",
-	"repo":     "Import a GitHub repository's committed Markdown into the Brain scopes --map names",
-	"adr":      "Import a GitHub repository's architecture decision records as Brain decisions",
-}
-
-var brainImportSources = map[string]string{
-	"obsidian": "<source> is a local vault directory; names starting with . are skipped.",
-	"repo": "<source> is the root of a local checkout with a github.com origin, or an https://github.com/OWNER/REPO " +
-		"URL, cloned without your Git credentials. hep reads the files committed at HEAD, not uncommitted changes.",
-	"adr": "<source> is a local checkout or an https://github.com/OWNER/REPO URL, as for repo. Give --map, or " +
-		"--dir and --scope together to import one directory as decisions.",
-}
+const brainImportKinds = "Import Markdown into the Brain scopes you name. A source is one of three kinds:\n\n" +
+	"  obsidian  a local vault directory; names starting with . are skipped\n" +
+	"  repo      a GitHub repository's Markdown: the root of a local checkout with a github.com origin, or an " +
+	"https://github.com/OWNER/REPO URL, cloned without your Git credentials. hep reads the files committed at " +
+	"HEAD, not uncommitted changes\n" +
+	"  adr       a repository, as for repo, whose mapped files are architecture decision records, imported as " +
+	"decisions. Give --map, or --dir and --scope together to import one directory\n\n" +
+	"hep looks which one it is: a directory that is no Git checkout is a vault, --dir and --scope mean decision " +
+	"records, and a map with a learning or preference means a repository. Where two fit, such as a vault kept " +
+	"in Git, or a repository with a map that only names decisions or no kind, it imports nothing (exit 2) and " +
+	"asks for --as."
 
 // brainImportMapHelp is the --map format, for each import's help.
 const brainImportMapHelp = "--map names a YAML file that says which source directory goes to which scope:\n\n" +
@@ -371,7 +422,7 @@ func (c *brainCommands) runImport(
 	request := brainImportRequest{Kind: kind, Mappings: mappings}
 
 	var err error
-	if kind == "obsidian" {
+	if kind == importObsidian {
 		err = request.obsidian(source)
 	} else {
 		err = request.repository(cmd.Context(), c.env, source)

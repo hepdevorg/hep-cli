@@ -71,7 +71,7 @@ func brainChangeError(err error, envName string, change brainChange) error {
 		return errBrainMoved(target)
 	case problem.Code == "id_mismatch" && change.tagged:
 		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document's "+
-			"id belongs to another entry. Keep the id `hep brain cat "+target+"` shows, or remove it; either way "+
+			"id belongs to another entry. Keep the id `hep brain show "+target+" --raw` shows, or remove it; either way "+
 			"this replaces the entry at "+target+".")
 	case problem.Code == "id_mismatch":
 		return exit.New(exit.Conflict, "Brain refused to save "+target+", and nothing was saved: the document's "+
