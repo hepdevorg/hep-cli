@@ -133,26 +133,33 @@ func TestDeskKeepsMessagesWhileNobodyWaits(t *testing.T) {
 }
 
 func TestDeskWakesOnlyTheNewestWait(t *testing.T) {
-	d := openDesk(t)
+	first, second := make(chan Reply, 1), make(chan Reply, 1)
 
-	_, first := d.ask(Request{Op: "wait"})
-	// Its answer shows that the first request has arrived.
-	_, about := d.ask(Request{Op: "about"})
-	d.hear(about)
+	var s state
 
-	_, second := d.ask(Request{Op: "wait"})
-	if got := d.hear(first); !got.Replaced {
+	s.answer(request{Request: Request{Op: "wait"}, id: 1, reply: first})
+	s.answer(request{Request: Request{Op: "wait"}, id: 2, reply: second})
+
+	if got := <-first; !got.Replaced {
 		t.Fatalf("the old wait goes on: %+v", got)
 	}
 
-	d.message("hello")
+	s.forget(1) // Its caller hangs up now, which must not end the new wait.
+	s.hear(event{Type: "messages", Messages: []json.RawMessage{json.RawMessage(`"hello"`)}})
+	s.serve()
 
-	if got := d.hear(second); texts(got) != `"hello"` {
-		t.Fatalf("got %+v", got)
+	select {
+	case got := <-second:
+		if texts(got) != `"hello"` {
+			t.Fatalf("got %+v", got)
+		}
+	default:
+		t.Fatal("the new wait was not told")
 	}
 }
 
-// A hook that its harness has killed must not take a message with it.
+// A hook that its harness has killed must not take a message with it. The desk
+// may notice only when it hands the message over. Then it comes with the next wait.
 func TestDeskKeepsTheMessagesOfACallerThatIsGone(t *testing.T) {
 	d := openDesk(t)
 
@@ -163,9 +170,17 @@ func TestDeskKeepsTheMessagesOfACallerThatIsGone(t *testing.T) {
 	d.message("one")
 	d.message("two")
 
-	_, heard = d.ask(Request{Op: "wait"})
-	if got := d.hear(heard); texts(got) != `"one" "two"` {
-		t.Fatalf("got %+v", got)
+	got := map[string]int{}
+
+	for len(got) < 2 {
+		_, heard = d.ask(Request{Op: "wait"})
+		for _, message := range d.hear(heard).Messages {
+			got[string(message)]++
+		}
+	}
+
+	if got[`"one"`] != 1 || got[`"two"`] != 1 {
+		t.Fatalf("got %v", got)
 	}
 }
 
