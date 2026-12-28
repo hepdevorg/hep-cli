@@ -166,7 +166,7 @@ func TestBrainReleaseLifecycle(t *testing.T) {
 	})
 }
 
-func TestBrainReleaseHealth(t *testing.T) {
+func TestBrainReleaseHealthAndDecision(t *testing.T) {
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/health" || query.Get("filter") != "stale" ||
@@ -186,35 +186,12 @@ func TestBrainReleaseHealth(t *testing.T) {
 	if !strings.Contains(out, "stale: 2\n") || !strings.Contains(out, "Next cursor: next\n") {
 		t.Fatalf("missing health counts or pagination: %q", out)
 	}
-}
 
-// capture --template prints a file ready to fill in, without a credential, and
-// is never mixed up with sending a capture.
-func TestBrainCaptureTemplate(t *testing.T) {
-	t.Parallel()
-
-	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("the template reached Brain") })
 	delete(env.Source, "HEP_BRAIN_API_KEY")
 
-	out, _ := brainExecute(t, env, "", exit.OK, "capture", "--template", "--scope", "/divisions/commerce")
-	if !strings.HasPrefix(out, "---\n# Save as /divisions/commerce/decisions/0000-decision-title.md;") ||
-		!strings.Contains(out, "status: proposed\n") || !strings.HasSuffix(out, "costs, and risks.\n") {
+	out, _ = brainExecute(t, env, "", exit.OK, "decision", "new", "--scope", "/divisions/commerce")
+	if !strings.Contains(out, "/divisions/commerce/decisions/0000-decision-title.md") ||
+		!strings.Contains(out, "status: proposed\n") || !strings.Contains(out, "## Decision outcome\n") {
 		t.Fatalf("incorrect decision template: %q", out)
-	}
-
-	if out, _ = brainExecute(t, env, "", exit.OK, "capture", "--template"); !strings.Contains(out, " /me/decisions/") {
-		t.Errorf("the default scope: %q", out)
-	}
-
-	for _, args := range [][]string{
-		{"--template", "--stdin"},
-		{"--template", "--from", brainItemID},
-		{"--template", "--to", "/company"},
-		{"--template", "--scope", "company"},
-		{"--scope", "/company", "--stdin"},
-	} {
-		if out, _ = brainExecute(t, env, "{}", exit.Usage, append([]string{"capture"}, args...)...); out != "" {
-			t.Errorf("capture %q printed %q", args, out)
-		}
 	}
 }

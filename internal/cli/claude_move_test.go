@@ -215,7 +215,7 @@ func formerClaude(t *testing.T, plugins string) (f *fixture, fails *claudeFailur
 	return f, fails, install
 }
 
-const installedQA = `"hep-qa@hepos":[{"scope":"user","version":"0.18.0"}]`
+const installedQA = `"hep-qa@hepos":[{"scope":"user","version":"0.21.0"}]`
 
 // declare sets the marketplace's entry in Claude Code's settings, or removes
 // it (entry "").

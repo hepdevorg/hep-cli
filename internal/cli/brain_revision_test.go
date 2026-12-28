@@ -259,7 +259,7 @@ func TestBrainPromoteWithoutARevisionStopsAfterComparing(t *testing.T) {
 	})
 
 	out, stderr := brainExecute(t, env, brainPromote, exit.Conflict,
-		"capture", "--from", brainItemPath, "--to", "/company", "--stdin", "--json")
+		"promote", brainItemPath, "--to", "/company", "--stdin", "--json")
 	if calls.Load() != 2 || !strings.Contains(out, `"status":"needs_reconsideration"`) ||
 		!strings.Contains(out, `"source_revision":4`) || !strings.Contains(stderr, "nothing was saved") {
 		t.Fatalf("calls=%d out=%s stderr=%s", calls.Load(), out, stderr)
@@ -431,7 +431,7 @@ func TestBrainLocalTagMismatchNamesBothReasons(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"confirm", revisionPath, "--if-match", `"3"`},
-		{"capture", "--from", brainItemPath, "--to", "/company", "--stdin", "--if-match", `"4"`},
+		{"promote", brainItemPath, "--to", "/company", "--stdin", "--if-match", `"4"`},
 	} {
 		_, stderr := brainExecute(t, env, brainPromote, exit.Conflict, args...)
 		if !strings.Contains(stderr, "doesn't match the current one") ||

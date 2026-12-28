@@ -33,113 +33,6 @@ type brainEvidence struct {
 	} `json:"evidence"`
 }
 
-// brainReports are the Brain operations of the reports on one revision, by
-// what --as says the report does. Evidence for an entry that waits
-// (brainReportSupport) has a request of its own.
-var brainReports = map[string]string{
-	"used": "attest", "dispute": "challenge", "resolve": "resolve-objection",
-}
-
-const brainReportSupport = "support"
-
-// brainReported is whether the Brain operation name is one of brainReports.
-func brainReported(name string) bool {
-	return name == "attest" || name == "challenge" || name == "resolve-objection"
-}
-
-func (c *brainCommands) report() *cobra.Command {
-	var (
-		stdin bool
-		as    string
-	)
-
-	cmd := &cobra.Command{
-		Use:   "report --as used|dispute|resolve|support --stdin",
-		Short: "Report on a Brain revision: that you used it, a dispute, a resolved objection or evidence for it",
-		Long: "Pipe item_id, revision, session_id, harness, model and evidence as JSON, and say with --as what the " +
-			"report is:\n\n" +
-			"  used     the verified outcome of using the revision. Also takes project_id, task_id and outcome " +
-			"(upheld, disputed, not_applicable or inconclusive)\n" +
-			"  dispute  an objection to the revision. Also takes project_id and task_id, and attestation_id to " +
-			"dispute the evidence of one report instead\n" +
-			"  resolve  the resolution of an objection. Also takes objection_id and action (retract, correct, rule, " +
-			"void, verify or dismiss)\n" +
-			"  support  evidence for a shared entry that waits: uses accept an entry only once somebody gave " +
-			"evidence for it. It is no use and no vote\n\n" +
-			"hep never decides: people decide in the Brain console. Use short references, not secrets or raw logs.\n\n" +
-			"For used, dispute and resolve, each of one to eight pieces of evidence takes type (commit, pr, check_run, " +
-			"command or person_statement), repo, ref, a one-line result and optionally an https url; an inconclusive " +
-			"outcome may have none. An optional one-line note adds context.\n\n" +
-			"For support, give one to eight pieces. " + brainEvidenceFields,
-		Example: `  hep brain report --as used --stdin < used.json
-
-  used.json:
-  {"item_id": "0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90", "revision": 2,
-   "project_id": "de08dfd0-235b-4d48-9ce3-37350b047a89", "task_id": "c72487b0-1f45-41d4-8245-00cd7ea1a6f9",
-   "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
-   "outcome": "upheld",
-   "evidence": [{"type": "command", "repo": "acme/checkout", "ref": "run-92",
-                 "result": "passed: the queue retried three times"}]}
-
-  hep brain report --as support --stdin < evidence.json
-
-  evidence.json:
-  {"item_id": "0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90", "revision": 2,
-   "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
-   "evidence": [
-     {"type": "pr", "repo": "acme/checkout", "ref": "412",
-      "supports": "This pull request moved payment retries to the queue, as the entry says."},
-     {"type": "file", "repo": "acme/checkout",
-      "ref": "internal/retry/queue.go@3f2a9c1e5b7d4a6c8e0f2b4d6a8c0e2f4b6d8a0c",
-      "at": "2026-12-23T10:00:00Z", "supports": "The queue retries each payment at most three times."}]}`,
-		Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			operation := brainReports[as]
-			if operation == "" && as != brainReportSupport {
-				return exit.New(exit.Usage, "say what you report with --as used, dispute, resolve or support")
-			}
-
-			body, err := c.memoryInput(stdin)
-			if err != nil {
-				return err
-			}
-
-			if as == brainReportSupport {
-				return c.giveEvidence(cmd, body)
-			}
-
-			return c.submitEvidence(cmd, operation, body)
-		},
-	}
-	cmd.Flags().StringVar(&as, "as", "", "What the report is: used, dispute, resolve or support (required)")
-	stdinFlag(cmd, &stdin)
-
-	return cmd
-}
-
-func (c *brainCommands) findings() *cobra.Command {
-	var stdin bool
-
-	const short = "Report a machine finding with an automation key, without casting a vote"
-
-	cmd := &cobra.Command{
-		Use: "findings --stdin", Short: short, Args: noArgs,
-		Long: short + ". Send item_id, revision, session_id, harness, model and evidence as JSON. " +
-			"Use short evidence references, not secrets or raw logs.",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			body, err := c.memoryInput(stdin)
-			if err != nil {
-				return err
-			}
-
-			return c.submitEvidence(cmd, "findings", body)
-		},
-	}
-	stdinFlag(cmd, &stdin)
-
-	return cmd
-}
-
 func (req *brainEvidence) validate(name string) error {
 	if !req.valid() || !brainclient.ValidID(req.ItemID) || req.Revision < 1 {
 		return exit.New(exit.Usage, "provide item_id and session_id UUIDs, a positive revision, harness and model")
@@ -150,7 +43,7 @@ func (req *brainEvidence) validate(name string) error {
 			return exit.New(exit.Usage, "provide project_id and task_id UUIDs for this use")
 		}
 	} else if req.ProjectID != "" || req.TaskID != "" {
-		return exit.New(exit.Usage, "only hep brain report --as used and --as dispute take project_id and task_id")
+		return exit.New(exit.Usage, "only attest and challenge take project_id and task_id")
 	}
 
 	if name == "attest" {
@@ -160,11 +53,11 @@ func (req *brainEvidence) validate(name string) error {
 			return exit.New(exit.Usage, "set outcome to upheld, disputed, not_applicable or inconclusive")
 		}
 	} else if req.Outcome != "" {
-		return exit.New(exit.Usage, "only hep brain report --as used takes an outcome")
+		return exit.New(exit.Usage, "only attest takes an outcome")
 	}
 
 	if req.AttestationID != "" && (name != "challenge" || !brainclient.ValidID(req.AttestationID)) {
-		return exit.New(exit.Usage, "only hep brain report --as dispute takes an attestation_id UUID")
+		return exit.New(exit.Usage, "only challenge takes an attestation_id UUID")
 	}
 
 	if name == "resolve-objection" {
@@ -178,7 +71,7 @@ func (req *brainEvidence) validate(name string) error {
 			return exit.New(exit.Usage, "set action to retract, correct, rule, void, verify or dismiss")
 		}
 	} else if req.ObjectionID != "" || req.Action != "" {
-		return exit.New(exit.Usage, "only hep brain report --as resolve takes an objection_id and action")
+		return exit.New(exit.Usage, "only resolve-objection takes an objection_id and action")
 	}
 
 	if len(req.Note) > 1024 || strings.ContainsAny(req.Note, "\r\n") {
@@ -213,14 +106,13 @@ func (req *brainEvidence) validate(name string) error {
 	return nil
 }
 
-// submitEvidence sends body to the Brain operation name.
-func (c *brainCommands) submitEvidence(cmd *cobra.Command, name string, body []byte) error {
+func (c *brainCommands) submitEvidence(cmd *cobra.Command, body []byte) error {
 	var request brainEvidence
 	if brainStrictJSON.Unmarshal(body, &request) != nil {
 		return exit.New(exit.Usage, "provide a Brain evidence request as one JSON object")
 	}
 
-	if err := request.validate(name); err != nil {
+	if err := request.validate(cmd.Name()); err != nil {
 		return err
 	}
 
@@ -229,12 +121,12 @@ func (c *brainCommands) submitEvidence(cmd *cobra.Command, name string, body []b
 		return err
 	}
 
-	if name == "findings" && run.key == "" {
+	if cmd.Name() == "findings" && run.key == "" {
 		return exit.New(exit.Auth, "machine findings need an automation key with brain.write from `hep key store "+
 			"brain` or "+brainKeyVariable+"; a person sign-in cannot submit them")
 	}
 
-	data, err := run.postMemory(cmd, name, body)
+	data, err := run.postMemory(cmd, cmd.Name(), body)
 	if err != nil {
 		return err
 	}

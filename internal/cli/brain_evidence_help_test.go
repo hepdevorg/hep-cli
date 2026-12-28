@@ -9,7 +9,7 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
 
-// Main's first use of evidence for a waiting entry on QA: `hep brain show` prints what an
+// Main's first use of give-evidence on QA: `hep brain show` prints what an
 // entry that waits still needs from agents' uses, as Brain says it, and the
 // evidence given for it, marked as given by an agent.
 func TestBrainShowSaysWhatItNeedsAndItsEvidence(t *testing.T) {
@@ -62,9 +62,6 @@ func TestBrainEvidenceHelpAndExamples(t *testing.T) {
 
 	env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1/attest":
-			brainMemoryRequest(t, w, r, "attest")
-			fmt.Fprint(w, `{"id":"0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90","counted":true,"reason":"counted"}`)
 		case "/v1/evidence":
 			brainMemoryRequest(t, w, r, "evidence")
 			fmt.Fprint(w, `{"item_id":"0f9d3c2a-6b1e-4c8d-9a7f-2e5b1c4d8a90","revision":2,"evidence":2}`)
@@ -75,20 +72,19 @@ func TestBrainEvidenceHelpAndExamples(t *testing.T) {
 		}
 	})
 
-	help, _ := brainExecute(t, env, "", exit.OK, "report", "--help")
+	help, _ := brainExecute(t, env, "", exit.OK, "give-evidence", "--help")
 	for _, want := range []string{"type, ref and supports", "repo for commit, pr, issue, file, check_run and command", "optionally url and at", "id@revision"} {
 		if !strings.Contains(help, want) {
-			t.Errorf("report --help lacks %q", want)
+			t.Errorf("give-evidence --help lacks %q", want)
 		}
 	}
 
 	examples := helpJSON(help)
-	if len(examples) != 2 {
-		t.Fatalf("report --help has %d examples", len(examples))
+	if len(examples) != 1 {
+		t.Fatalf("give-evidence --help has %d examples", len(examples))
 	}
 
-	brainExecute(t, env, examples[0], exit.OK, "report", "--as", "used", "--stdin")
-	brainExecute(t, env, examples[1], exit.OK, "report", "--as", "support", "--stdin")
+	brainExecute(t, env, examples[0], exit.OK, "give-evidence", "--stdin")
 
 	help, _ = brainExecute(t, env, "", exit.OK, "capture", "--help")
 	if !strings.Contains(help, "revision_of") || !strings.Contains(help, "expected_revision") ||
@@ -109,9 +105,9 @@ func TestBrainEvidenceHelpAndExamples(t *testing.T) {
 		t.Errorf("captures sent %q", captured)
 	}
 
-	_, stderr := brainExecute(t, env, `{}`, exit.Usage, "report", "--as", "support", "--stdin")
+	_, stderr := brainExecute(t, env, `{}`, exit.Usage, "give-evidence", "--stdin")
 	if !strings.Contains(stderr, "evidence (one to eight pieces)") || !strings.Contains(stderr, "--help") {
-		t.Errorf("report --as support {} = %s", stderr)
+		t.Errorf("give-evidence {} = %s", stderr)
 	}
 
 	_, stderr = brainExecute(t, env, `{}`, exit.Usage, "capture", "--stdin")

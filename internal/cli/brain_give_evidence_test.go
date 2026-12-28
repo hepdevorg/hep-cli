@@ -32,14 +32,14 @@ func TestBrainGiveEvidenceSendsItAsGiven(t *testing.T) {
 		fmt.Fprintf(w, `{"item_id":%q,"revision":3,"evidence":2}`, searchID)
 	})
 
-	out, _ := brainExecute(t, env, giveEvidenceInput, exit.OK, "report", "--as", "support", "--stdin")
+	out, _ := brainExecute(t, env, giveEvidenceInput, exit.OK, "give-evidence", "--stdin")
 	if !strings.Contains(out, "Brain recorded your evidence for "+searchID+" (revision 3); its current text now "+
 		"has 2 pieces.") ||
 		!strings.Contains(out, "hep never decides") {
 		t.Errorf("out=%s", out)
 	}
 
-	out, _ = brainExecute(t, env, giveEvidenceInput, exit.OK, "report", "--as", "support", "--stdin", "--json")
+	out, _ = brainExecute(t, env, giveEvidenceInput, exit.OK, "give-evidence", "--stdin", "--json")
 	if !strings.Contains(out, `"evidence":2`) {
 		t.Errorf("--json=%s", out)
 	}
@@ -57,7 +57,7 @@ func TestBrainGiveEvidenceChecksItsShape(t *testing.T) {
 		`{"item_id":"` + searchID + `","revision":3,` + brainSession + `,"evidence":[]}`,
 		strings.TrimSuffix(giveEvidenceInput, "}") + `,"action":"update"}`,
 	} {
-		brainExecute(t, env, input, exit.Usage, "report", "--as", "support", "--stdin")
+		brainExecute(t, env, input, exit.Usage, "give-evidence", "--stdin")
 	}
 }
 
@@ -110,7 +110,7 @@ func TestBrainGiveEvidenceRefusals(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			})
 
-			_, stderr := brainExecute(t, env, giveEvidenceInput, tc.code, "report", "--as", "support", "--stdin")
+			_, stderr := brainExecute(t, env, giveEvidenceInput, tc.code, "give-evidence", "--stdin")
 			if calls.Load() != 1 || !strings.Contains(stderr, tc.want) {
 				t.Errorf("%d calls, stderr: %s", calls.Load(), stderr)
 			}

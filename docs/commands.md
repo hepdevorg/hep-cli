@@ -53,15 +53,14 @@
 | `hep brain scopes [PATH]` | List the [scopes you can read](commands/brain.md#read-entries-and-scopes), or show one |
 | `hep brain write PATH`, `hep brain edit PATH` | Write personal memory or propose a [mandatory change](commands/brain.md#brain-proposals) to an accepted learning |
 | `hep brain propose --stdin` | [Propose a change to mandatory guidance](commands/brain.md#propose-a-mandatory-change) with the evidence for it |
+| `hep brain give-evidence --stdin` | [Give evidence for a shared entry that waits](commands/brain.md#give-evidence-for-an-entry-that-waits) |
+| `hep brain promote PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
 | `hep brain init [--project SLUG]`, `hep brain sync [--dry-run\|--check]` | Select one project (asks which in a terminal) and render [Brain instructions](commands/brain.md#brain-instructions) in a Git checkout |
 | `hep brain recall [QUERY] [--project SLUG]` | Retrieve readable Brain memory, optionally for one project |
-| `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain search --like ID`, `hep brain search --like -` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions, by words or like an item or a draft on stdin |
+| `hep brain search QUERY [--keyword] [--all-scopes]`, `hep brain related ID`, `hep brain related --stdin` | [Search Brain](commands/brain.md#search-brain) for matches, alternatives and past revisions |
 | `hep brain health [--filter CATEGORY] [--cursor CURSOR] [--limit N]` | [Read vault health](commands/brain.md#brain-health) counts, composition and items you can read |
 | `hep brain compare --stdin`, `hep brain capture --stdin [--compare]` | [Compare and capture](commands/brain.md#compare-and-capture) a shared decision or learning |
-| `hep brain capture --template [--scope SCOPE]` | [Print a decision to fill in](commands/brain.md#compare-and-capture) |
-| `hep brain capture --from PATH_OR_ID --to SCOPE --stdin` | [Capture a wider candidate](commands/brain.md#promote-a-brain-entry) from a readable source |
-| `hep brain report --as used\|dispute\|resolve\|support --stdin` | [Report](commands/brain.md#report-brain-evidence) that you used an exact revision, a dispute, a resolved objection, or evidence for an entry that waits |
-| `hep brain findings --stdin` | [Report a machine finding](commands/brain.md#report-brain-evidence) with an automation key |
+| `hep brain attest\|challenge\|findings\|resolve-objection --stdin` | [Report evidence](commands/brain.md#report-brain-evidence) for an exact revision |
 | `hep brain activity [--involvement authored\|evaluated\|readable] [--since INSTANT\|DURATION] [--cursor CURSOR] [--limit N]` | [Read changes](commands/brain.md#brain-activity-and-revert-previews) to entries you are involved in or can read |
 | `hep brain revert-preview --session-id UUID` | [Inspect a possible revert](commands/brain.md#brain-activity-and-revert-previews) without applying it |
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |

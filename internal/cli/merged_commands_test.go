@@ -18,10 +18,7 @@ func TestMergedCommandsAreGone(t *testing.T) {
 
 	for _, line := range []string{
 		"brain context", "brain context --query expiry", "brain cat /me/learnings/note.md",
-		"brain attest --stdin", "brain challenge --stdin", "brain resolve-objection --stdin",
-		"brain give-evidence --stdin", "brain proposals list", "brain proposals show " + id,
-		"brain scope tree", "brain scope show /company", "brain related " + id, "brain related --stdin",
-		"brain promote " + id + " --to /company --stdin", "brain decision new", "brain decision new --scope /me",
+		"brain scope tree", "brain scope show /company", "brain proposals list", "brain proposals show " + id,
 		"todo ready", "todo ready --limit 5", "todo search", "todo search words",
 		"publish get demo/index.html", "publish search words", "publish open demo",
 	} {
@@ -33,6 +30,6 @@ func TestMergedCommandsAreGone(t *testing.T) {
 
 	// With a credential too, nothing is sent.
 	env := brainFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("an old form reached Brain") })
-	brainExecute(t, env, "{}", exit.Usage, "attest", "--stdin")
+	brainExecute(t, env, "", exit.Usage, "scope", "tree")
 	brainExecute(t, env, "", exit.Usage, "proposals", "show", id)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,103 +30,39 @@ func (s *brainSession) valid() bool {
 		strings.TrimSpace(s.Model) != "" && len(s.Model) <= 128
 }
 
-// stdinFlag is the --stdin of a command that takes its request as JSON.
-func stdinFlag(cmd *cobra.Command, stdin *bool) {
-	cmd.Flags().BoolVar(stdin, "stdin", false, "Read one JSON request from a pipe or file (1 MiB maximum)")
-}
-
-func (c *brainCommands) compare() *cobra.Command {
+func (c *brainCommands) memory(name, short string) *cobra.Command {
 	var (
-		stdin bool
-		path  string
+		stdin, compare bool
+		path           string
 	)
 
-	const short = "Compare a shared Markdown draft with readable Brain entries"
-
 	cmd := &cobra.Command{
-		Use: "compare --stdin", Short: short, Args: noArgs,
-		Long: short + ". Send path and document as JSON, or use --path with raw Markdown on stdin. " +
-			"Use --json to keep the comparison proof for capture.",
+		Use: name + " --stdin", Short: short, Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			body, err := c.memoryInput(stdin)
 			if err != nil {
 				return err
 			}
 
-			return c.compareDraft(cmd, path, body)
+			switch name {
+			case "compare":
+				return c.compareDraft(cmd, path, body)
+			case "capture":
+				return c.captureDraft(cmd, body, compare)
+			default:
+				return c.submitEvidence(cmd, body)
+			}
 		},
 	}
-	stdinFlag(cmd, &stdin)
-	cmd.Flags().StringVar(&path, "path", "", "Shared vault item path when stdin contains Markdown instead of JSON")
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read one JSON request from a pipe or file (1 MiB maximum)")
 
-	return cmd
-}
-
-// brainDecisionTemplate is a proposed decision (MADR) to fill in, for a scope.
-const brainDecisionTemplate = `---
-# Save as %s/decisions/0000-decision-title.md; use the same number below.
-kind: decision
-number: 0
-title: Decision title
-status: proposed
----
-## Context and problem statement
-
-Describe the problem and why a decision is needed.
-
-## Decision drivers
-
-- Identify the requirements and constraints that matter.
-
-## Considered options
-
-- Describe each option and its tradeoffs.
-
-## Decision outcome
-
-State the chosen option and why it fits the decision drivers.
-
-### Consequences
-
-- Record benefits, costs, and risks.
-`
-
-func printBrainTemplate(cmd *cobra.Command, scope string) error {
-	for _, other := range []string{"stdin", "compare", "from", "to", "if-match", "keep-local"} {
-		if cmd.Flags().Changed(other) {
-			return exit.New(exit.Usage, "--template only prints a decision to fill in; use it without --"+other)
-		}
-	}
-
-	if !brainclient.ValidScope(scope) {
-		return exit.New(exit.Usage, "--scope must name a Brain scope root, such as /divisions/commerce")
-	}
-
-	document := fmt.Sprintf(brainDecisionTemplate, scope)
-	if jsonOutput(cmd) {
-		return printJSON(cmd, struct {
-			Markdown string `json:"markdown"`
-		}{document})
-	}
-
-	_, err := io.WriteString(cmd.OutOrStdout(), document)
-
-	return err
-}
-
-func (c *brainCommands) capture() *cobra.Command {
-	var (
-		stdin, compare, template bool
-		scope                    string
-		promotion                brainPromotion
-	)
-
-	const short = "Record, link or isolate a shared Brain draft, or share an entry more widely with --from"
-
-	cmd := &cobra.Command{
-		Use: "capture --stdin", Short: short, Args: noArgs,
-		Long: "Record, link or isolate a shared Brain draft. " +
-			"Send path, document, operation_id, session_id, harness, model and evidence as JSON. " +
+	switch name {
+	case "compare":
+		cmd.Long = short + ". Send path and document as JSON, or use --path with raw Markdown on stdin. " +
+			"Use --json to keep the comparison proof for capture."
+		cmd.Flags().StringVar(&path, "path", "", "Shared vault item path when stdin contains Markdown instead of JSON")
+	case "capture":
+		cmd.Long = short + ". Send path, document, operation_id, session_id, harness, model and evidence as JSON. " +
 			"Include a shareable person_statement for decisions. Without a comparison or --compare, the draft " +
 			"stays isolated. On conflict, keep the draft and operation ID and classify any new or changed matches.\n\n" +
 			"To correct an entry that waits, capture it at the same path with revision_of (its ID) and " +
@@ -135,15 +70,8 @@ func (c *brainCommands) capture() *cobra.Command {
 			"is required, except for a correction that changes no more than tags, citations or links. Use a new " +
 			"operation_id for each capture and the same one to retry it. With --compare, Brain first lists the " +
 			"entries that read alike: classify each in considered (duplicate, refines, contests or unrelated) " +
-			"and send the same draft and operation_id again.\n\n" +
-			"To share a learning or decision more widely, name it with --from and the wider scope with --to, and " +
-			"leave path and document out: hep reads the entry and always compares it there. Without --if-match or " +
-			"source_revision, hep stops after the comparison (exit 4) with the source_revision it read. On " +
-			"reconsideration, resubmit the same request with source_revision, comparison and completed considered " +
-			"entries.\n\n" +
-			"--template prints a proposed decision (MADR) to fill in, for --scope, and sends nothing: use it as the " +
-			"document, or save a personal one with hep brain write.\n\n" + brainEvidenceFields,
-		Example: `  hep brain capture --stdin --compare < capture.json
+			"and send the same draft and operation_id again.\n\n" + brainEvidenceFields
+		cmd.Example = `  hep brain capture --stdin --compare < capture.json
 
   A new learning, capture.json:
   {"path": "/projects/checkout/learnings/payment-retries.md",
@@ -160,47 +88,12 @@ func (c *brainCommands) capture() *cobra.Command {
    "operation_id": "1d3f5a7c-9e0b-4c2d-8f6a-4b5c6d7e8f90",
    "session_id": "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "harness": "omp", "model": "gpt-5.5",
    "evidence": [{"type": "commit", "repo": "acme/checkout", "ref": "3f2a9c1e5b7d4a6c8e0f2b4d6a8c0e2f4b6d8a0c",
-                 "supports": "This commit lowered the retry limit to two, as the corrected text says."}]}`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			flags := cmd.Flags()
-
-			switch {
-			case template:
-				return printBrainTemplate(cmd, scope)
-			case flags.Changed("scope"):
-				return exit.New(exit.Usage, "--scope goes with --template")
-			case flags.Changed("from"):
-				return c.promote(cmd, &promotion, stdin)
-			}
-
-			if flags.Changed("to") || flags.Changed("if-match") || flags.Changed("keep-local") {
-				return exit.New(
-					exit.Usage,
-					"--to, --if-match and --keep-local go with --from, the entry to share more "+
-						"widely",
-				)
-			}
-
-			body, err := c.memoryInput(stdin)
-			if err != nil {
-				return err
-			}
-
-			return c.captureDraft(cmd, body, compare)
-		},
+                 "supports": "This commit lowered the retry limit to two, as the corrected text says."}]}`
+		cmd.Flags().BoolVar(&compare, "compare", false, "Compare first without a proof; never guess relationships")
+	default:
+		cmd.Long = short + ". Send item_id, revision, session_id, harness, model and evidence as JSON. " +
+			"Use short evidence references, not secrets or raw logs."
 	}
-	stdinFlag(cmd, &stdin)
-
-	flags := cmd.Flags()
-	flags.BoolVar(&compare, "compare", false, "Compare first without a proof; never guess relationships")
-	flags.StringVar(&promotion.from, "from", "", "Share this entry (its path or ID) more widely instead of a new draft")
-	flags.StringVar(&promotion.to, "to", "", "With --from: the wider destination scope root")
-	flags.StringVar(&promotion.match, "if-match", "",
-		"With --from: require the source at the revision you read, its ETag or head")
-	flags.BoolVar(&promotion.keepLocal, "keep-local", false,
-		"With --from: keep the local variant after the wider entry graduates")
-	flags.BoolVar(&template, "template", false, "Print a decision to fill in; nothing is sent")
-	flags.StringVar(&scope, "scope", "/me", "With --template: the scope where the decision will be saved")
 
 	return cmd
 }
@@ -253,10 +146,6 @@ func (r *brainRun) postMemory(cmd *cobra.Command, name string, body []byte) ([]b
 			return nil, errBrainCaptureFields
 		case problem.Status == http.StatusBadRequest ||
 			(problem.Status == http.StatusUnprocessableEntity && problem.Code != "idempotency_key_reused"):
-			if brainReported(name) {
-				name = "report"
-			}
-
 			return nil, brainRefusalWhy(exit.New(exit.Usage, "Brain refused the "+name+" request, and nothing "+
 				"was saved"), problem, body)
 		}

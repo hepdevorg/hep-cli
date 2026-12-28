@@ -20,22 +20,16 @@ const (
 )
 
 func TestBrainEvidenceReceiptDoesNotExposeTallies(t *testing.T) {
-	for _, tc := range []struct{ name, as, extra string }{
-		{"attest", "used", brainRun + `,"outcome":"disputed"` + brainRef},
-		{"attest", "used", brainRun + `,"outcome":"inconclusive"`},
-		{"challenge", "dispute", brainRun + brainRef},
-		{"challenge", "dispute", brainRun + `,"attestation_id":"` + searchID + `"` + brainRef},
-		{"findings", "", brainRef},
-		{"resolve-objection", "resolve", `,"objection_id":"` + searchID + `","action":"void"` + brainRef},
+	for _, tc := range []struct{ name, extra string }{
+		{"attest", brainRun + `,"outcome":"disputed"` + brainRef},
+		{"attest", brainRun + `,"outcome":"inconclusive"`},
+		{"challenge", brainRun + brainRef},
+		{"challenge", brainRun + `,"attestation_id":"` + searchID + `"` + brainRef},
+		{"findings", brainRef},
+		{"resolve-objection", `,"objection_id":"` + searchID + `","action":"void"` + brainRef},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			input := "{" + brainUse + tc.extra + "}"
-
-			args := []string{"findings", "--stdin"}
-			if tc.as != "" {
-				args = []string{"report", "--as", tc.as, "--stdin"}
-			}
-
 			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				body := brainMemoryRequest(t, w, r, tc.name)
 				if string(body) != input {
@@ -45,13 +39,13 @@ func TestBrainEvidenceReceiptDoesNotExposeTallies(t *testing.T) {
 				fmt.Fprint(w, `{"id":"`+searchID+`","counted":false,"reason":"historical","tally":17}`)
 			})
 
-			out, _ := brainExecute(t, env, input, exit.OK, append(args, "--json")...)
+			out, _ := brainExecute(t, env, input, exit.OK, tc.name, "--stdin", "--json")
 			if !strings.Contains(out, `"counted":false`) || !strings.Contains(out, "historical") ||
 				strings.Contains(out, "tally") {
 				t.Fatal("wrong evidence receipt")
 			}
 
-			out, _ = brainExecute(t, env, input, exit.OK, args...)
+			out, _ = brainExecute(t, env, input, exit.OK, tc.name, "--stdin")
 			if !strings.Contains(out, searchID) || !strings.Contains(out, "false") ||
 				!strings.Contains(out, "historical") {
 				t.Fatal("text receipt lost count decision or reason")
@@ -135,19 +129,9 @@ func TestBrainMemoryRejectsUnsafeOrIncompleteInputBeforeDispatch(t *testing.T) {
 		{"activity", "--limit", "101"},
 		{"activity", "--stdin", "--cursor", "mixed"},
 		{"capture", "private draft"},
-		{"report", "--as", "used"},
-		{"report", "--as", "support"},
+		{"attest"},
 	} {
 		brainExecute(t, env, "{}", exit.Usage, args...)
-	}
-
-	// What a report is must be said: the operations differ in who may do them.
-	used := "{" + brainUse + brainRun + `,"outcome":"upheld"` + brainRef + "}"
-	for _, args := range [][]string{{"report", "--stdin"}, {"report", "--as", "attest", "--stdin"}} {
-		if _, stderr := brainExecute(t, env, used, exit.Usage, args...); !strings.Contains(stderr,
-			"--as used, dispute, resolve or support") {
-			t.Errorf("%q = %s", args, stderr)
-		}
 	}
 
 	for _, tc := range []struct{ command, input string }{
@@ -160,18 +144,16 @@ func TestBrainMemoryRejectsUnsafeOrIncompleteInputBeforeDispatch(t *testing.T) {
 		{"capture", "{" + brainCapture + `,"considered":[` + brainJudgment + `]}`},
 		{"capture", "{" + brainCapture + `,"comparison":"a","considered":[{"id":"` + searchID +
 			`","revision":3,"relationship":"contests"}]}`},
-		{"report --as used", "{" + brainUse + brainRun + `,"outcome":"upheld"}`},
-		{"report --as dispute", "{" + brainUse + brainRef + "}"},
-		{"report --as support", "{" + brainUse + brainRef + "}"},
+		{"attest", "{" + brainUse + brainRun + `,"outcome":"upheld"}`},
+		{"challenge", "{" + brainUse + brainRef + "}"},
 		{"findings", "{" + brainUse + brainRef + `,"access_token":"private draft"}`},
-		{"report --as resolve", "{" + brainUse + brainRef + `,"action":"void"}`},
+		{"resolve-objection", "{" + brainUse + brainRef + `,"action":"void"}`},
 		{"findings", "{" + brainUse +
 			strings.Replace(brainRef, `"repo":`, `"url":"https://u:p@example.org","repo":`, 1) + "}"},
 		{"activity", `{"limit":0}`},
 		{"activity", `{"limit":101}`},
 	} {
-		out, stderr := brainExecute(t, env, tc.input, exit.Usage,
-			append(strings.Fields(tc.command), "--stdin", "--json")...)
+		out, stderr := brainExecute(t, env, tc.input, exit.Usage, tc.command, "--stdin", "--json")
 		if out != "" || strings.Contains(stderr, "private draft") {
 			t.Fatal("rejected memory request was echoed")
 		}

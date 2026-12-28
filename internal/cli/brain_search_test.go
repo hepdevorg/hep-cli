@@ -133,7 +133,7 @@ func TestBrainSearchIncompleteResult(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"text":"Unverified","items":[{"id":%q,"revision":3,"score":{"rrf":0.1}}]}`, searchID)
 	})
-	for _, args := range [][]string{{"search", "query"}, {"search", "--like", searchID, "--json"}} {
+	for _, args := range [][]string{{"search", "query"}, {"related", searchID, "--json"}} {
 		out, _ := brainExecute(t, env, "", exit.Failure, args...)
 		if strings.Contains(out, "Unverified") {
 			t.Fatalf("printed a match without an effectiveness decision: %q", out)
@@ -141,10 +141,10 @@ func TestBrainSearchIncompleteResult(t *testing.T) {
 	}
 }
 
-func TestBrainSearchLike(t *testing.T) {
+func TestBrainRelated(t *testing.T) {
 	for _, tc := range []struct{ arg, input, field, value string }{
 		{searchID, "", "item_id", searchID},
-		{"-", "Draft\npolicy", "draft", "Draft\npolicy"},
+		{"--stdin", "Draft\npolicy", "draft", "Draft\npolicy"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			env := brainFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +159,7 @@ func TestBrainSearchLike(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprint(w, `{"text":"","items":[],"next_cursor":"more"}`)
 			})
-			args := []string{"search", "--like", tc.arg, "--project", "accounts", "--history"}
+			args := []string{"related", tc.arg, "--project", "accounts", "--history"}
 
 			out, _ := brainExecute(t, env, tc.input, exit.OK, args...)
 			if out != "Next cursor: more\n" {
@@ -179,17 +179,14 @@ func TestBrainSearchInvalidInput(t *testing.T) {
 		t.Error("invalid input reached Brain")
 	})
 	for _, args := range [][]string{
-		{"search"},
-		{"search", "--like="},
-		{"search", "--like", "not-an-id"},
-		{"search", "--like", "-", "words"},
-		{"search", "--like", searchID, "--keyword"},
-		{"search", "--like", searchID, "--all-scopes"},
+		{"related"},
+		{"related", "not-an-id"},
+		{"related", searchID, "--stdin"},
 		{"search", "x", "--state", "archived"},
-		{"search", "--like", searchID, "--scope", "relative"},
+		{"related", searchID, "--scope", "relative"},
 		{"search", "x", "--scope", "/company", "--project", "brain"},
 		{"search", "x", "--limit", "51"},
-		{"search", "--like", searchID, "--limit", "0"},
+		{"related", searchID, "--limit", "0"},
 		{"search", "x", "--author", "name"},
 		{"search", "x", "--changed-since", "2026-01-01"},
 		{"search", "x", "--origin", "robot"},
@@ -199,9 +196,6 @@ func TestBrainSearchInvalidInput(t *testing.T) {
 	}
 
 	for _, input := range []string{" ", "draft\x00", "draft\xff", strings.Repeat("x", 4097)} {
-		brainExecute(t, env, input, exit.Usage, "search", "--like", "-")
+		brainExecute(t, env, input, exit.Usage, "related", "--stdin")
 	}
-
-	env.Terminal = func(any) bool { return true }
-	brainExecute(t, env, "draft", exit.Usage, "search", "--like", "-")
 }

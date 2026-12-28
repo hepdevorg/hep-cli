@@ -19,38 +19,16 @@ func (c *brainCommands) search() *cobra.Command {
 	var (
 		input              brainclient.SearchRequest
 		keyword, allScopes bool
-		like               string
 	)
 
 	cmd := &cobra.Command{
-		Use:   "search [query]",
-		Short: "Find effective Brain memory and displaced alternatives, by words or like an item or draft",
-		Long: "Find effective Brain memory and displaced alternatives that match a query. With --like instead of a " +
-			"query, find alternatives to an item (its ID) or matches for a plain-text draft (- reads up to 4096 bytes " +
-			"from stdin, and saves nothing); that also includes other readable states.",
-		Args: brainArgs(0, 1),
+		Use: "search <query>", Short: "Find effective Brain memory and displaced alternatives", Args: brainArgs(1, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(args[0]) == "" {
+				return exit.New(exit.Usage, "provide a nonempty Brain query")
+			}
+
 			request := input
-
-			if cmd.Flags().Changed("like") {
-				if len(args) != 0 || keyword || allScopes {
-					return exit.New(exit.Usage, "use --like without a query, --keyword or --all-scopes")
-				}
-
-				if err := c.searchLike(&request, like); err != nil {
-					return err
-				}
-
-				return c.runSearch(cmd, "/v1/related", &request)
-			}
-
-			if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
-				return exit.New(
-					exit.Usage,
-					"provide a nonempty Brain query, or --like with an item UUID or - for a draft",
-				)
-			}
-
 			request.Query = args[0]
 
 			if keyword {
@@ -72,8 +50,30 @@ func (c *brainCommands) search() *cobra.Command {
 	cmd.Flags().BoolVar(&keyword, "keyword", false, "Match keywords only, without an embedding or its hepg charge")
 	cmd.Flags().BoolVar(&allScopes, "all-scopes", false,
 		"Search every scope you can read instead of your resolution chain")
-	cmd.Flags().StringVar(&like, "like", "",
-		"Instead of a query, find what is like this item `ID`, or like a draft on stdin (-)")
+
+	return cmd
+}
+
+func (c *brainCommands) related() *cobra.Command {
+	var (
+		input brainclient.SearchRequest
+		stdin bool
+	)
+
+	cmd := &cobra.Command{
+		Use: "related [item-id | --stdin]", Short: "Find alternatives and matches for a Brain item or draft",
+		Args: brainArgs(0, 1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			request := input
+			if err := c.relatedSeed(&request, args, stdin); err != nil {
+				return err
+			}
+
+			return c.runSearch(cmd, "/v1/related", &request)
+		},
+	}
+	cmd.Flags().BoolVar(&stdin, "stdin", false, "Read a plain-text draft from stdin (up to 4096 bytes)")
+	brainSearchFlags(cmd, &input)
 
 	return cmd
 }
@@ -198,21 +198,19 @@ func validateBrainSearch(cmd *cobra.Command, s *brainclient.SearchRequest) error
 	return nil
 }
 
-// searchLike makes s look for what is like an item, or like the draft on stdin
-// when like is "-".
-func (c *brainCommands) searchLike(s *brainclient.SearchRequest, like string) error {
-	if like != "-" {
-		if !brainclient.ValidID(like) {
-			return exit.New(exit.Usage, "--like takes a Brain item UUID, or - to read a draft from stdin")
+func (c *brainCommands) relatedSeed(s *brainclient.SearchRequest, args []string, stdin bool) error {
+	if !stdin {
+		if len(args) != 1 || !brainclient.ValidID(args[0]) {
+			return exit.New(exit.Usage, "provide a Brain item UUID or pipe a draft using --stdin")
 		}
 
-		s.ItemID = like
+		s.ItemID = args[0]
 
 		return nil
 	}
 
-	if c.env.Terminal != nil && c.env.Terminal(c.env.Stdin) {
-		return exit.New(exit.Usage, "--like - needs a pipe or file on stdin")
+	if len(args) != 0 || (c.env.Terminal != nil && c.env.Terminal(c.env.Stdin)) {
+		return exit.New(exit.Usage, "use --stdin with a pipe or file and no item UUID")
 	}
 
 	const maxDraft = 4096

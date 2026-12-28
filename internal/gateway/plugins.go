@@ -122,7 +122,7 @@ type pluginTool struct {
 // MinPlugin is the oldest hepos plugin this hep works with: the first that calls
 // `hep brain scopes`. Every package from before 0.12.1, the first to tell its release in a
 // file (pluginVersion), is older.
-const MinPlugin = "v0.18.0"
+const MinPlugin = "v0.21.0"
 
 // pluginState is what a tool's files say.
 type pluginState struct {

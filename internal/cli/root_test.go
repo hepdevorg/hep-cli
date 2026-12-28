@@ -223,7 +223,7 @@ func TestNoCommandEchoesArguments(t *testing.T) {
 		if len(path) > 1 && path[0] == "brain" {
 			slots := map[string]int{
 				"ls": 1, "edit": 1, "write": 1, "show": 1, "scopes": 1, "waiting": 1,
-				"recall": 1, "search": 1, "retire": 1, "restore": 1, "confirm": 1,
+				"recall": 1, "search": 1, "related": 1, "promote": 1, "retire": 1, "restore": 1, "confirm": 1,
 				"api":                     2,
 				"render-credential issue": 1, "render-credential revoke": 2,
 				"import obsidian": 1, "import repo": 1, "import adr": 1,

@@ -34,7 +34,7 @@ func TestInstallUpdatesThePlugin(t *testing.T) {
 		f.withEveryTool()
 		f.write(".omp/profiles/work/agent/config.yml", "")
 		f.login()
-		f.pluginVersion = "0.18.0"
+		f.pluginVersion = "0.21.0"
 		before := f.snapshot()
 
 		install := []string{"install", "--yes", "--env", env, "--omp-profile", "all"}
@@ -42,7 +42,7 @@ func TestInstallUpdatesThePlugin(t *testing.T) {
 		f.mustRun("", install...)
 
 		settings := f.snapshot()
-		f.plugins, f.pluginVersion, *f.ran = newFakeReleases("v0.19.0"), "0.19.0", nil
+		f.plugins, f.pluginVersion, *f.ran = newFakeReleases("v0.22.0"), "0.22.0", nil
 
 		report := setupJSON(t, f.mustRun("", append(install, "--dry-run", "--json")...))
 		for _, tool := range report.Harnesses {
@@ -109,7 +109,7 @@ func TestInstallChecksTheUpdate(t *testing.T) {
 		install := []string{"install", "--yes", "--harness", "pi," + harness}
 		f.mustRun("", install...)
 
-		f.plugins, f.pluginVersion, f.stuck = nil, "0.18.0", tool
+		f.plugins, f.pluginVersion, f.stuck = nil, "0.21.0", tool
 
 		stdout, _, code := f.run("", install...)
 		if code != int(exit.Failure) || !strings.Contains(stdout, "still has 0.11.3") ||
@@ -139,13 +139,13 @@ func TestInstallChecksTheUpdate(t *testing.T) {
 func TestInstallAsksEachTime(t *testing.T) {
 	t.Parallel()
 
-	const could = "hep: could not look up the newest hepos plugin; the newest hep knows of is 0.19.0"
+	const could = "hep: could not look up the newest hepos plugin; the newest hep knows of is 0.22.0"
 
 	f := newFixture(t)
 	install := []string{"install", "--yes", "--harness", "pi,codex"}
 	f.mustRun("", install...)
 
-	f.plugins, f.pluginVersion = newFakeReleases("v0.19.0"), "0.19.0"
+	f.plugins, f.pluginVersion = newFakeReleases("v0.22.0"), "0.22.0"
 	if stdout := f.mustRun("", install...); strings.Count(stdout, "updated") != 2 {
 		t.Errorf("a new release:\n%s", stdout)
 	}
@@ -159,7 +159,7 @@ func TestInstallAsksEachTime(t *testing.T) {
 
 	// What hep knew still counts.
 	f.putPackage(".codex/plugins/cache/hepos/hep-qa/local", ".codex-plugin/plugin.json")
-	f.write(".codex/plugins/cache/hepos/hep-qa/local/version", "0.18.0\n")
+	f.write(".codex/plugins/cache/hepos/hep-qa/local/version", "0.21.0\n")
 
 	if status := f.mustRun("", "status"); strings.Count(status, "outdated") != 1 {
 		t.Errorf("status forgot the release:\n%s", status)
@@ -178,10 +178,10 @@ func TestInstallEndsAtTheNewest(t *testing.T) {
 	f := newFixture(t)
 	f.login()
 	f.write(claudeKnownFile, `{"hepos":{"source":{"source":"github","repo":"`+pluginRepo+`"}}}`+"\n")
-	f.plugins, f.pluginVersion = newFakeReleases("v0.19.0"), "0.18.0"
+	f.plugins, f.pluginVersion = newFakeReleases("v0.22.0"), "0.21.0"
 	f.onHarness = func(_ string, args []string) error {
 		if strings.Join(args, " ") == "plugin marketplace update hepos" {
-			f.pluginVersion = "0.19.0"
+			f.pluginVersion = "0.22.0"
 		}
 
 		return nil
@@ -212,7 +212,7 @@ func TestInstallBeforeThePluginIsOut(t *testing.T) {
 	for _, says := range []string{"installed", "already up to date"} {
 		stdout, stderr, code := f.run("", "install", "--yes")
 		if code != 0 || strings.Count(stdout, says) != 9 ||
-			strings.Count(stderr, "the hepos plugin 0.18.0 this hep needs is not published yet") != 1 {
+			strings.Count(stderr, "the hepos plugin 0.21.0 this hep needs is not published yet") != 1 {
 			t.Errorf("%s = %d, %q:\n%s", says, code, stderr, stdout)
 		}
 	}
@@ -258,7 +258,7 @@ func TestPluginReleaseLookups(t *testing.T) {
 	f := newFixture(t)
 	f.mustRun("", "install", "--yes", "--harness", "pi")
 
-	f.plugins = newFakeReleases("v0.19.0")
+	f.plugins = newFakeReleases("v0.22.0")
 	f.mustRun("", "install", "--yes", "--harness", "pi", "--no-plugin")
 	f.mustRun("", "uninstall", "--dry-run", "--yes")
 
@@ -269,7 +269,7 @@ func TestPluginReleaseLookups(t *testing.T) {
 	f.mustRun("", "install", "--dry-run", "--yes", "--harness", "pi")
 
 	status := f.mustRun("", "status")
-	if !strings.Contains(status, "0.18.0") || !strings.Contains(status, "outdated; run `hep install --env qa`") {
+	if !strings.Contains(status, "0.21.0") || !strings.Contains(status, "outdated; run `hep install --env qa`") {
 		t.Errorf("status = %s", status)
 	}
 
@@ -322,10 +322,10 @@ func TestStatusOfAPluginTooOldForThisHep(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.plugins, f.pluginVersion = newFakeReleases("v0.17.0"), "0.17.0"
+	f.plugins, f.pluginVersion = newFakeReleases("v0.20.0"), "0.20.0"
 	f.mustRun("", "install", "--yes", "--harness", "pi")
 
-	if status := f.mustRun("", "status"); !strings.Contains(status, "0.17.0") ||
+	if status := f.mustRun("", "status"); !strings.Contains(status, "0.20.0") ||
 		!strings.Contains(status, "outdated; run `hep install --env qa`") {
 		t.Errorf("status = %s", status)
 	}
