@@ -93,10 +93,10 @@ func TestArenaRoomsListsTheSignedInWorkspace(t *testing.T) {
 	t.Parallel()
 
 	f := newArenaFixture(t)
-	f.answer = `{"workspace":"` + chatWorkspace + `","rooms":["all","design"],"extra":"private"}`
+	f.answer = `{"workspace":"` + fixtureWorkspace + `","rooms":["all","design"],"extra":"private"}`
 
 	got := f.run(exit.OK, "alpha", "arena", "rooms", "--env", "qa", "--json")
-	if strings.TrimSpace(got) != `{"workspace":"`+chatWorkspace+`","rooms":["all","design"]}` ||
+	if strings.TrimSpace(got) != `{"workspace":"`+fixtureWorkspace+`","rooms":["all","design"]}` ||
 		len(f.calls) != 1 || f.calls[0] != "GET /api/hep/rooms " {
 		t.Fatalf("unexpected room list: %s %v", got, f.calls)
 	}
@@ -105,7 +105,7 @@ func TestArenaRoomsListsTheSignedInWorkspace(t *testing.T) {
 		t.Fatalf("room display: %q", got)
 	}
 
-	f.answer = `{"workspace":"` + chatWorkspace + `","rooms":[]}`
+	f.answer = `{"workspace":"` + fixtureWorkspace + `","rooms":[]}`
 
 	if got = f.run(exit.OK, "alpha", "arena", "rooms", "--json"); !strings.Contains(got, `"rooms":[]`) {
 		t.Fatalf("expected an empty array: %s", got)
@@ -134,12 +134,13 @@ func TestArenaConnectVerifiesWorkspaceBeforeJoining(t *testing.T) {
 		t.Fatalf("reached Arena before checking workspace or flags: %v", f.calls)
 	}
 
-	for _, guard := range [][]string{nil, {"--workspace=" + chatWorkspace}} {
+	for _, guard := range [][]string{nil, {"--workspace=" + fixtureWorkspace}} {
 		args := append([]string{"alpha", "arena", "connect", "--session=s", "--room=design"}, guard...)
 		got := f.run(exit.OK, args...)
 
 		first, _, _ := strings.Cut(got, "\n")
-		if !strings.Contains(first, `"type":"joined"`) || !strings.Contains(first, `"workspace":"`+chatWorkspace+`"`) ||
+		if !strings.Contains(first, `"type":"joined"`) ||
+			!strings.Contains(first, `"workspace":"`+fixtureWorkspace+`"`) ||
 			strings.Contains(got, "fixture-") {
 			t.Fatalf("unexpected join event: %s", got)
 		}
