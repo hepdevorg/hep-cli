@@ -14,11 +14,13 @@ to know which of them to pick. The owner wants a smaller hep that does everythin
 1. **Commands that do one job are one command.** What told them apart is an argument or a flag: `skills … --subagent
    NAME`, `skills publish`, `brain show PATH --raw`, `brain recall` without a query, `brain search --like`, `brain
    report --as used|dispute|resolve|support`, `brain waiting [ID] [--all]`, `brain scopes [PATH]`, `brain import
-   SOURCE [--as …]`, `brain capture --from … --to …`, `todo list [WORDS] [--ready]`, `publish ls [WORDS]` and
-   `publish fetch SLUG/PATH`.
+   SOURCE [--as …]`, `brain capture --from … --to …`, `brain capture --template`, `todo list [WORDS] [--ready]`,
+   `publish ls [WORDS]` and `publish fetch SLUG/PATH`.
 
-2. **No operation is lost.** Each old command's requests, checks, permissions and exit codes stay. What people can do
-   with hep, a product's console and its API stays the same, but for dreaming
+2. **One command goes, `publish open`, and no other operation.** The owner agreed to that one by name: it opened a
+   Document's address in a browser, and `publish push` and `publish ls` (with `--state all` for unpublished ones)
+   print that address. Every other command's requests, checks, permissions and exit codes stay.
+   What people can do with hep, a product's console and its API stays the same, but for dreaming
    ([ADR 0011](0011-dreaming-in-the-console-only.md)).
 
 3. **A clean cutover.** An old form is a usage error (exit 2) that asks nothing of hepos. There is no alias and no
@@ -28,7 +30,8 @@ to know which of them to pick. The owner wants a smaller hep that does everythin
    --state all` exits 2: the API behind a search has no such filter, and a wider result must not pass for a narrow one.
 
 5. **hep looks, and asks where two fit.** `brain import` tells a vault from a repository by its files, and says what it
-   took the source for. Where two kinds fit, it exits 2 and asks for `--as`.
+   took the source for. Where two kinds fit, it exits 2 and asks for `--as`. A directory below a Git checkout is such a
+   case: taken for a vault, its uncommitted files would go to a shared scope unasked.
 
 6. **`--agent` names a tool, `--subagent` an agent.** One run changes skills or subagents, so its report has one kind.
    The list and the picker show both.
