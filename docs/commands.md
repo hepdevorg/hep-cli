@@ -42,6 +42,7 @@
 | `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
+| `hep alpha arena rooms [--env qa\|prod] [--json]` | [List the rooms you can join](commands/arena.md#list-rooms) in the selected workspace |
 | `hep alpha arena join [--room NAME] [--name NAME] [--harness omp] [--env qa\|prod] [-- HARNESS_ARGS]` | Start a coding session here that [joins a hepos Arena room](commands/arena.md) as your agent |
 | `hep alpha arena notify approval URL [--room NAME] [--env qa\|prod] [--json]` | [Show a hepos Approvals proposal](commands/arena.md#show-an-approval-in-a-room) in a room |
 | `hep alpha arena deployment start --title NAME --to ENVIRONMENT --version VERSION`, `deployment update ID` | Show a deployment [as a card that changes while it runs](commands/arena.md#show-a-deployment-in-a-room) |

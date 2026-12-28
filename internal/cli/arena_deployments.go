@@ -69,8 +69,8 @@ func (a *arenaRooms) startDeployment(cmd *cobra.Command, deployment arena.Deploy
 
 	var started arena.StartedDeployment
 
-	if err := a.call(cmd, func(client arena.Client, token string) (err error) {
-		started, err = client.StartDeployment(cmd.Context(), token, deployment)
+	if err := a.call(cmd, func(client arena.Client, minted *gateway.Minted) (err error) {
+		started, err = client.StartDeployment(cmd.Context(), minted.Access.Token, deployment)
 
 		return err
 	}); err != nil {
@@ -100,8 +100,8 @@ func (a *arenaRooms) updateDeployment(cmd *cobra.Command, id string, change aren
 		return exit.New(exit.Usage, "say what changed, with --step, --state or --url")
 	}
 
-	if err := a.call(cmd, func(client arena.Client, token string) error {
-		return client.ChangeDeployment(cmd.Context(), token, id, change)
+	if err := a.call(cmd, func(client arena.Client, minted *gateway.Minted) error {
+		return client.ChangeDeployment(cmd.Context(), minted.Access.Token, id, change)
 	}); err != nil {
 		return err
 	}
