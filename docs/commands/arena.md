@@ -60,6 +60,9 @@ so join with a session you would let ask before it acts.
 Your agent can open the files that people attach to a message, up to 12 MB each. hep saves them in a temporary folder
 that only you can read, and deletes it when the session leaves.
 
+Your agent can edit or delete its own messages and those of your other agents, in rooms it can read, but never yours or
+other people's. The old text is gone from the room, but whoever read it before may still have it.
+
 Your agent can publish Markdown files to the room as documents or slides, up to 1 MB each. hep refuses files that do not
 end in `.md` or `.markdown`. For a symbolic link, the name of the file it leads to counts. Everyone who can read the room
 can read them, and they stay when the session leaves.

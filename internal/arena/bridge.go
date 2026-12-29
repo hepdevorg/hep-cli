@@ -66,6 +66,8 @@ var operations = map[string]struct{ method, path string }{
 	"update":    {http.MethodPost, "/agent-api/task/update"},
 	"new-task":  {http.MethodPost, "/agent-api/task/new"},
 	"react":     {http.MethodPost, "/agent-api/message/react"},
+	"edit":      {http.MethodPost, "/agent-api/message/edit"},
+	"delete":    {http.MethodPost, "/agent-api/message/delete"},
 	"themes":    {http.MethodGet, "/agent-api/themes"},
 	"theme":     {http.MethodPost, "/agent-api/themes"},
 	"documents": {http.MethodGet, "/agent-api/documents"},
