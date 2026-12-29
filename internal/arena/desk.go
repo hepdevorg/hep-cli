@@ -271,7 +271,7 @@ func (d *Desk) Serve(ctx context.Context, id int, conn io.ReadWriter) error {
 	go func() {
 		defer close(hungUp)
 
-		_, _ = io.Copy(io.Discard, reader)
+		io.Copy(io.Discard, reader) //nolint:errcheck,gosec // An error is an end as well.
 	}()
 
 	var reply Reply

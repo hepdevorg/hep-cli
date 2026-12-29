@@ -17,7 +17,10 @@ func TestSessionProcessSkipsShells(t *testing.T) {
 		t.Errorf("got %d, %v", got, err)
 	}
 
-	if _, err = sessionProcess(t.Context(), func(context.Context, int) (int, string, error) { return 1, "sh", nil }); err == nil {
+	if _, err = sessionProcess(
+		t.Context(),
+		func(context.Context, int) (int, string, error) { return 1, "sh", nil },
+	); err == nil {
 		t.Error("only shells: want an error, or the agent stays in the room forever")
 	}
 }

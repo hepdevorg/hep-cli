@@ -61,9 +61,10 @@ func (d *desk) ask(asked Request) (net.Conn, <-chan Reply) {
 	mine, theirs := net.Pipe()
 
 	go func() {
-		defer theirs.Close()
+		defer theirs.Close() //nolint:errcheck // A pipe has nothing to lose.
 
-		_ = d.Serve(d.t.Context(), int(d.next.Add(1)), theirs)
+		//nolint:errcheck,gosec // What the caller hears is what counts.
+		d.Serve(d.t.Context(), int(d.next.Add(1)), theirs)
 	}()
 
 	line, err := sonic.ConfigStd.Marshal(asked)
@@ -81,7 +82,9 @@ func (d *desk) ask(asked Request) (net.Conn, <-chan Reply) {
 		defer close(heard)
 
 		var reply Reply
-		if line, err := bufio.NewReader(mine).ReadBytes('\n'); err == nil && sonic.ConfigStd.Unmarshal(line, &reply) == nil {
+		if line, err := bufio.NewReader(mine).
+			ReadBytes('\n'); err == nil &&
+			sonic.ConfigStd.Unmarshal(line, &reply) == nil {
 			heard <- reply
 		}
 	}()
@@ -164,7 +167,10 @@ func TestDeskKeepsTheMessagesOfACallerThatIsGone(t *testing.T) {
 	d := openDesk(t)
 
 	conn, heard := d.ask(Request{Op: "wait"})
-	conn.Close()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	<-heard
 
 	d.message("one")

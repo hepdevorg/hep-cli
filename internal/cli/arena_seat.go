@@ -49,7 +49,8 @@ func (f seatFile) write(kept seat) error {
 		return err
 	}
 
-	others, _ := filepath.Glob(filepath.Join(filepath.Dir(string(f)), "*.seat")) //nolint:errcheck // The pattern is right.
+	//nolint:errcheck // The pattern is right.
+	others, _ := filepath.Glob(filepath.Join(filepath.Dir(string(f)), "*.seat"))
 	for _, other := range others {
 		if info, err := os.Stat(other); err == nil && time.Since(info.ModTime()) > seatAge {
 			os.Remove(other) //nolint:errcheck,gosec // It is tried again with the next seat.

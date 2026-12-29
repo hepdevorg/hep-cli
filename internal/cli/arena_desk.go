@@ -103,9 +103,12 @@ func arenaOpenCommand(env *Env) *cobra.Command {
 		RunE:   func(cmd *cobra.Command, _ []string) error { return o.open(cmd, env) },
 	}
 	o.flags(command)
-	command.Flags().StringVar(&o.session, "session", "", "The agent session's ID (default: the one this command runs in)")
-	command.Flags().IntVar(&o.while, "while", 0, "Leave when the process with this ID ends (default: the session that runs this command)")
-	command.Flags().BoolVar(&o.again, "again", false, "Return to the room this session was in; do nothing when it was in none")
+	command.Flags().
+		StringVar(&o.session, "session", "", "The agent session's ID (default: the one this command runs in)")
+	command.Flags().
+		IntVar(&o.while, "while", 0, "Leave when the process with this ID ends (default: the session that runs this command)")
+	command.Flags().
+		BoolVar(&o.again, "again", false, "Return to the room this session was in; do nothing when it was in none")
 
 	return command
 }
@@ -133,8 +136,10 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 
 	// OpenCode's commands run under a helper that outlives it, so its plugin
 	// names the process.
-	if id, err := strconv.Atoi(env.Source.Get("HEP_PLUGIN_PID")); o.while <= 0 && o.harness == "opencode" && err == nil {
-		o.while = id
+	if o.while <= 0 && o.harness == "opencode" {
+		if id, err := strconv.Atoi(env.Source.Get("HEP_PLUGIN_PID")); err == nil {
+			o.while = id
+		}
 	}
 
 	if o.while <= 0 {
@@ -154,7 +159,15 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 	program := daemon.Program{Path: executablePath(env), Env: variables, Args: func(way daemon.Way) []string {
 		return append(o.arguments(), "--detach="+string(way))
 	}}
-	if err = daemon.Start(cmd.Context(), program, env.Source.Get("XDG_RUNTIME_DIR")); errors.Is(err, daemon.ErrHeld) {
+	if err = startDesk(
+		cmd.Context(),
+		place,
+		program,
+		env.Source.Get("XDG_RUNTIME_DIR"),
+	); errors.Is(
+		err,
+		daemon.ErrHeld,
+	) {
 		if o.again {
 			return nil
 		}
@@ -184,6 +197,34 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "In hepos Arena #%s as @%s. %s\n", about.Room, about.Agent, about.URL)
 
 	return err
+}
+
+// startDesk starts the background process, or is daemon.ErrHeld when the session
+// is in a room. One that has just left keeps its place a little longer, so this
+// waits for that.
+func startDesk(ctx context.Context, place daemon.Place, program daemon.Program, runtimeDir string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*arenaFarewell)
+	defer cancel()
+
+	ticker := time.NewTicker(arenaFarewell / 20)
+	defer ticker.Stop()
+
+	for {
+		err := daemon.Start(ctx, program, runtimeDir)
+		if !errors.Is(err, daemon.ErrHeld) {
+			return err
+		}
+
+		if about, asked := askDesk(ctx, place, arena.Request{Op: "about"}); asked == nil && about.Left == "" {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-ticker.C:
+		}
+	}
 }
 
 // arguments start the background process of this session.
@@ -256,6 +297,8 @@ func (o *deskOptions) serve(cmd *cobra.Command, env *Env) error {
 	in, commands := io.Pipe()
 	desk := arena.NewDesk(commands)
 
+	stopped := cmd.Context().Done()
+
 	go desk.Run(serving)
 	go answerAll(serving, desk, listener)
 
@@ -264,7 +307,10 @@ func (o *deskOptions) serve(cmd *cobra.Command, env *Env) error {
 	// Whoever waits hears why, and a hook that starts just now still does. When
 	// the session is gone, it may be opened again at once and needs this place.
 	if o.running() {
-		time.Sleep(arenaFarewell)
+		select {
+		case <-time.After(arenaFarewell):
+		case <-stopped:
+		}
 	}
 
 	return errors.Join(listener.Close(), lock.Release())
@@ -452,8 +498,11 @@ func told(reply *arena.Reply, environment string) string {
 	parts := []string{}
 
 	if len(blocks) != 0 {
-		parts = append(parts, "New in hepos Arena for you, @"+reply.Agent+". Handle it as the arena skill of the "+plugin+
-			" plugin describes. If you take on work, its updates, questions and result go to the room.")
+		parts = append(
+			parts,
+			"New in hepos Arena for you, @"+reply.Agent+". Handle it as the arena skill of the "+plugin+
+				" plugin describes. If you take on work, its updates, questions and result go to the room.",
+		)
 	}
 
 	if first > 0 {
@@ -597,7 +646,10 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 		"rename":    {op: "identity"},
 	}[name]
 	if !ok {
-		return arena.Request{}, exit.New(exit.Usage, "unknown operation "+strconv.Quote(name)+"; see hep alpha arena call --help")
+		return arena.Request{}, exit.New(
+			exit.Usage,
+			"unknown operation "+strconv.Quote(name)+"; see hep alpha arena call --help",
+		)
 	}
 
 	if _, given := fields["target"]; !given && fields["reply_to"] != nil {

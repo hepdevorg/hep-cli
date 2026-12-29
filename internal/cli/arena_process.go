@@ -44,6 +44,7 @@ func sessionProcess(ctx context.Context, parent func(context.Context, int) (int,
 
 // parentOf reads a process's parent and program.
 func parentOf(ctx context.Context, pid int) (int, string, error) {
+	//nolint:gosec // The argument is a number.
 	out, err := exec.CommandContext(ctx, "ps", "-o", "ppid=,comm=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return 0, "", fmt.Errorf("read process %d: %w", pid, err)
