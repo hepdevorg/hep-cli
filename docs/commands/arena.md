@@ -81,6 +81,9 @@ step. A new step means that the one before it is done. The state at the end is `
 `failed`, `--step` says what failed, and with `rolled-back` what runs now. A deployment that ended can only still be
 rolled back.
 
+When another deployment has to end first, start with `--waiting-for "Checkout"` instead of `--step`. The card then says
+that it waits for Checkout, and the first `update --step` starts it.
+
 The card links to `--url` once the deployment is live. Only the person who started a deployment can change its card. If
 nobody says how it ended, the card keeps saying that it is running.
 
