@@ -14,15 +14,37 @@ import (
 func arenaDeploymentCommand(env *Env) *cobra.Command {
 	a := &arenaRooms{env: env}
 
-	var deployment arena.Deployment
+	var (
+		deployment arena.Deployment
+		waitingFor string
+	)
 
 	start := &cobra.Command{
 		Use:   "start --title NAME --to ENVIRONMENT --version VERSION",
 		Short: "Post a card for a deployment that starts, and print its ID",
 		Long: "Post a card for a deployment to a room and print the card's ID. `update` changes the card with it while " +
-			"the deployment runs, so that nobody gets a message for each step.",
+			"the deployment runs, so that nobody gets a message for each step. With --waiting-for, the card says that " +
+			"the deployment waits, until the first `update --step`.",
 		Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return a.startDeployment(cmd, deployment) },
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("waiting-for") {
+				waitingFor = strings.TrimSpace(waitingFor)
+				if waitingFor == "" {
+					return exit.New(exit.Usage, "--waiting-for takes the name of the other deployment")
+				}
+
+				if deployment.Step != "" {
+					return exit.New(
+						exit.Usage,
+						"use --waiting-for or --step: a deployment that waits has no first step yet",
+					)
+				}
+
+				deployment.State, deployment.Step = "waiting", "Waiting for "+waitingFor
+			}
+
+			return a.startDeployment(cmd, deployment)
+		},
 	}
 	flags := start.Flags()
 	flags.StringVar(&deployment.Room, "room", "", "Room to post to (default: the workspace's #all)")
@@ -32,6 +54,7 @@ func arenaDeploymentCommand(env *Env) *cobra.Command {
 	flags.StringVar(&deployment.URL, "url", "", "Where people can try it once it is live (https)")
 	flags.StringVar(&deployment.ChangesURL, "changes", "", "What is in it, such as the pull request's URL (https)")
 	flags.StringVar(&deployment.Step, "step", "", "The first step")
+	flags.StringVar(&waitingFor, "waiting-for", "", "The deployment that has to end first, such as a product's name")
 
 	var change arena.DeploymentChange
 
@@ -39,8 +62,8 @@ func arenaDeploymentCommand(env *Env) *cobra.Command {
 		Use:   "update ID [--step TEXT] [--state STATE]",
 		Short: "Change the card of a deployment you started",
 		Long: "Add a step to a deployment's card, or say how the deployment ended. A new step means that the one before " +
-			"it is done. With --state failed, --step says what failed. With --state rolled-back, it says what runs now. " +
-			"A deployment that ended can only still be rolled back.",
+			"it is done, and starts a deployment that waits. With --state failed, --step says what failed. With " +
+			"--state rolled-back, it says what runs now. A deployment that ended can only still be rolled back.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
 				return exit.New(exit.Usage, cmd.CommandPath()+" takes the ID that `start` printed")

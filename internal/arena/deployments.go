@@ -16,6 +16,7 @@ type Deployment struct {
 	Version     string `json:"version"`
 	URL         string `json:"url,omitempty"`
 	ChangesURL  string `json:"changesUrl,omitempty"`
+	State       string `json:"state,omitempty"`
 	Step        string `json:"step,omitempty"`
 }
 
