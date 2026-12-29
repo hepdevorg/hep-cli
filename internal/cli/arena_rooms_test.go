@@ -125,6 +125,22 @@ func TestArenaRoomsListsTheSignedInWorkspace(t *testing.T) {
 	}
 }
 
+// The plugin tries again after a failure, and gives up when Arena refuses.
+func TestArenaConnectTellsAnOutageFromARefusal(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	for status, want := range map[int]exit.Code{
+		http.StatusBadGateway:         exit.Failure,
+		http.StatusServiceUnavailable: exit.Failure,
+		http.StatusForbidden:          exit.Blocked,
+		http.StatusNotFound:           exit.NotFound,
+	} {
+		f.status, f.answer = status, `{"error":"no"}`
+		f.run(want, "alpha", "arena", "connect", "--session=s")
+	}
+}
+
 func TestArenaConnectVerifiesWorkspaceBeforeJoining(t *testing.T) {
 	t.Parallel()
 
