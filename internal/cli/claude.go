@@ -24,35 +24,66 @@ const claudeCode = "claude-code"
 // hook runs in the background.
 const modelRefreshBudget = 3 * time.Second
 
-// listModels lists the gateway's models with credential: the key, or an access
-// token.
-func (r *gatewayRun) listModels(ctx context.Context, credential []byte) ([]gateway.Model, error) {
-	models, skipped, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, credential, "hep-cli")
-	for _, id := range skipped {
-		fmt.Fprintf(r.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
+// modelLists are the gateway's models, by the harness named to list them.
+type modelLists map[string][]gateway.Model
+
+// of is what the gateway lists for harness id, nil when that was not read.
+func (l modelLists) of(id string) []gateway.Model { return l[listedAs(id)] }
+
+// listedAs is the harness hep names when it lists the models of harness id.
+// Claude Code calls Messages, and only when named itself does it get the models
+// that nothing but Messages serves.
+func listedAs(id string) string {
+	if id == claudeCode {
+		return id
 	}
 
-	return models, err
+	return "hep-cli"
+}
+
+// listModels lists the gateway's models for harnesses ids with credential: the
+// key, or an access token.
+func (r *gatewayRun) listModels(ctx context.Context, credential []byte, ids ...string) (modelLists, error) {
+	lists := make(modelLists, len(ids))
+
+	for _, id := range ids {
+		if lists.of(id) != nil {
+			continue
+		}
+
+		models, skipped, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, credential, listedAs(id))
+		if err != nil {
+			return nil, err
+		}
+
+		for _, id := range skipped {
+			fmt.Fprintf(r.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
+		}
+
+		lists[listedAs(id)] = models
+	}
+
+	return lists, nil
 }
 
 // listLoginModels is listModels with hep's sign-in.
-func (r *gatewayRun) listLoginModels(ctx context.Context) ([]gateway.Model, error) {
+func (r *gatewayRun) listLoginModels(ctx context.Context, ids ...string) (modelLists, error) {
 	minted, err := r.service.Mint(ctx, r.profile, gateway.AudienceGateway, "", "")
 	if err != nil {
 		return nil, err
 	}
 
-	return r.listModels(ctx, []byte(minted.Access.Token))
+	return r.listModels(ctx, []byte(minted.Access.Token), ids...)
 }
 
 // listKeyModels is listModels with the stored key.
-func (r *gatewayRun) listKeyModels(ctx context.Context) ([]gateway.Model, error) {
+func (r *gatewayRun) listKeyModels(ctx context.Context, ids ...string) (modelLists, error) {
 	key, err := r.usableKey()
 	if err != nil {
 		return nil, err
 	}
 
-	return r.listModels(ctx, key)
+	return r.listModels(ctx, key, ids...)
 }
 
 // usableKey is the stored key, or how to store one.
@@ -625,7 +656,8 @@ func refreshModels(ctx context.Context, env *Env, cmd *cobra.Command, id, envNam
 		list = run.listKeyModels
 	}
 
-	models, err := list(ctx)
+	lists, err := list(ctx, harness.ID)
+	models := lists.of(harness.ID)
 
 	switch {
 	case exit.CodeOf(err) == exit.Auth:

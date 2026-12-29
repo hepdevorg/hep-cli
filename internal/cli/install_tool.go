@@ -94,8 +94,8 @@ type setup struct {
 	// key and keyModels are key mode's key and what it lists, models what
 	// hep's sign-in lists.
 	key       []byte
-	keyModels []gateway.Model
-	models    []gateway.Model
+	keyModels modelLists
+	models    modelLists
 	catalog   gateway.CodexCatalog
 	flags     installFlags
 	// newest and checked are what lookUpPlugin found.
@@ -364,22 +364,38 @@ func (s *setup) prepare(ctx context.Context, tools []*tool) ([]*tool, error) {
 // uses reports whether hep sets the tool's models up with auth.
 func (t *tool) uses(auth string) bool { return t.err == nil && t.Plan != nil && t.auth == auth }
 
-// keepKey reads what tools that keep their key need. Without a usable key they
-// fail, and the other tools go on.
-func (s *setup) keepKey(ctx context.Context, keyed []*tool) {
-	ids := make([]string, 0, len(keyed))
-	for _, t := range keyed {
+// toolIDs are the harness IDs of tools, each once.
+func toolIDs(tools []*tool) []string {
+	ids := make([]string, 0, len(tools))
+	for _, t := range tools {
 		if !slices.Contains(ids, t.ID) {
 			ids = append(ids, t.ID)
 		}
 	}
+
+	return ids
+}
+
+// modelsOf is what the gateway lists for t with the credential it uses.
+func (s *setup) modelsOf(t *tool) []gateway.Model {
+	if t.auth == gateway.AuthKey {
+		return s.keyModels.of(t.ID)
+	}
+
+	return s.models.of(t.ID)
+}
+
+// keepKey reads what tools that keep their key need. Without a usable key they
+// fail, and the other tools go on.
+func (s *setup) keepKey(ctx context.Context, keyed []*tool) {
+	ids := toolIDs(keyed)
 
 	s.gatewayRun.key.remedy = keyRemedy(s.profile, strings.Join(ids, ","))
 
 	var err error
 	if s.key, err = s.usableKey(); err == nil {
 		s.keyStored = true
-		s.keyModels, err = s.listModels(ctx, s.key)
+		s.keyModels, err = s.listModels(ctx, s.key, ids...)
 	}
 
 	if err == nil {
@@ -407,7 +423,7 @@ func (s *setup) prepareKey(ctx context.Context, tools []*tool) (_ []*tool, err e
 		return nil, err
 	}
 
-	if s.keyModels, err = s.listModels(ctx, s.key); err != nil {
+	if s.keyModels, err = s.listModels(ctx, s.key, toolIDs(tools)...); err != nil {
 		return nil, err
 	}
 
@@ -496,8 +512,16 @@ var errNotListed = errors.New("hep is not signed in")
 // listForTools lists the models hep writes for tools (modelHarness) with hep's
 // sign-in.
 func (s *setup) listForTools(ctx context.Context, tools []*tool) {
-	if slices.ContainsFunc(tools, (*tool).listed) {
-		s.models, s.unlisted = s.listLoginModels(ctx)
+	var written []*tool
+
+	for _, t := range tools {
+		if t.listed() {
+			written = append(written, t)
+		}
+	}
+
+	if len(written) > 0 {
+		s.models, s.unlisted = s.listLoginModels(ctx, toolIDs(written)...)
 	}
 }
 
@@ -509,14 +533,14 @@ func (t *tool) takesModels() bool { return gateway.ModelValue(t.ID) != nil }
 func (t *tool) listed() bool { return t.auth == gateway.AuthLogin && t.takesModels() }
 
 func (s *setup) planModels(ctx context.Context, t *tool, keepMarketplace bool) (*gateway.InstallPlan, error) {
-	models, key := s.models, []byte(nil)
+	var key []byte
 	if t.auth == gateway.AuthKey {
-		models, key = s.keyModels, s.key
+		key = s.key
 	}
 
 	return s.service.PlanInstall(ctx, gateway.InstallRequest{
 		Product: gateway.ProductGateway, Profile: s.profile, Auth: t.auth, Scope: t.scope,
-		Harnesses: []gateway.Detected{t.Detected}, Models: models, Key: key,
+		Harnesses: []gateway.Detected{t.Detected}, Models: s.modelsOf(t), Key: key,
 		ModelsUnlisted: t.auth == gateway.AuthLogin && s.unlisted != nil,
 		MakeDefault:    t.makeDefault, Force: s.flags.force, CodexFileStore: s.noKeyring,
 		CodexCatalog: s.catalog, CodexDevice: s.device, ClaudeCacheHour: s.cacheHour,
@@ -644,12 +668,7 @@ func (s *setup) offersCacheHour(tools []*tool) (bool, error) {
 		return false, nil
 	}
 
-	models := s.models
-	if tools[i].auth == gateway.AuthKey {
-		models = s.keyModels
-	}
-
-	if !gateway.ClaudePlanPays(models) {
+	if !gateway.ClaudePlanPays(s.modelsOf(tools[i])) {
 		return false, nil
 	}
 
@@ -1447,12 +1466,7 @@ func (s *setup) printSetUp(tools []*tool) {
 
 	for _, t := range tools {
 		if t.ID == claudeCode && t.err == nil && t.changed {
-			models := s.models
-			if t.auth == gateway.AuthKey {
-				models = s.keyModels
-			}
-
-			s.warnNoClaudeModel(models)
+			s.warnNoClaudeModel(s.modelsOf(t))
 			s.noteClaudeContext(t.plan)
 		}
 	}
