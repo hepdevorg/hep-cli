@@ -97,6 +97,17 @@ func (p Profile) Override(source config.Source) (Profile, []Override, error) {
 	return p, applied, nil
 }
 
+// OverrideVariables names every HEP_<SERVICE>_URL variable, for a process that
+// hep starts and that must reach the same services.
+func OverrideVariables() []string {
+	names := make([]string, 0, len(origins))
+	for _, o := range origins {
+		names = append(names, o.variable)
+	}
+
+	return names
+}
+
 // Overridden reports whether a HEP_<SERVICE>_URL variable replaced one of
 // p's origins.
 func (p Profile) Overridden() bool { return p.hosts != "" }

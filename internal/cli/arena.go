@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +25,7 @@ const arenaTimeout = 30 * time.Second
 type arenaHarness struct {
 	name    string
 	program string
+	message string // the flag for the first message, when it takes one
 	// join has the hepos plugin's command that joins from inside a session, by
 	// environment: a harness can load the plugins of both.
 	join map[string]string
@@ -34,6 +37,26 @@ var arenaHarnesses = map[string]arenaHarness{
 		program: "omp",
 		join:    map[string]string{"prod": "/hep-arena join", "qa": "/hep-qa-arena join"},
 	},
+	"claude-code": {
+		name:    "claude-code",
+		program: "claude",
+		join:    map[string]string{"prod": "/hep:arena join", "qa": "/hep-qa:arena join"},
+	},
+	"opencode": {
+		name:    "opencode",
+		program: "opencode",
+		message: "--prompt",
+		join:    map[string]string{"prod": "@hep-arena join", "qa": "@hep-qa-arena join"},
+	},
+	"pi": {
+		name:    "pi",
+		program: "pi",
+		join:    map[string]string{"prod": "/hep-arena join", "qa": "/hep-qa-arena join"},
+	},
+}
+
+func arenaHarnessNames() string {
+	return strings.Join(slices.Sorted(maps.Keys(arenaHarnesses)), ", ")
 }
 
 type arenaOptions struct {
@@ -57,6 +80,11 @@ func arenaCommand(env *Env) *cobra.Command {
 		arenaRoomsCommand(env),
 		arenaJoinCommand(env),
 		arenaConnectCommand(env),
+		arenaOpenCommand(env),
+		arenaDeskCommand(env),
+		arenaWaitCommand(env),
+		arenaCallCommand(env),
+		arenaLeaveCommand(env),
 		arenaNotifyCommand(env),
 		arenaWebhookCommand(env),
 		arenaDeploymentCommand(env),
@@ -67,7 +95,7 @@ func arenaCommand(env *Env) *cobra.Command {
 
 func (o *arenaOptions) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.environment, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
-	cmd.Flags().StringVar(&o.harness, "harness", "omp", "Coding harness to join from (omp)")
+	cmd.Flags().StringVar(&o.harness, "harness", "omp", "Coding harness to join from ("+arenaHarnessNames()+")")
 	cmd.Flags().StringVar(&o.room, "room", "", "Room to join (default: the workspace's #all)")
 	cmd.Flags().StringVar(&o.name, "name", "", "The agent's name in the room (default: yours and the harness's)")
 }
@@ -75,7 +103,7 @@ func (o *arenaOptions) flags(cmd *cobra.Command) {
 func (o *arenaOptions) selected() (arenaHarness, error) {
 	harness, known := arenaHarnesses[o.harness]
 	if !known {
-		return harness, exit.New(exit.Usage, "unsupported harness; hepos Arena can join from: omp")
+		return harness, exit.New(exit.Usage, "unsupported harness; hepos Arena can join from: "+arenaHarnessNames())
 	}
 
 	if strings.ContainsAny(o.room+o.name, " \t\r\n") {
@@ -138,7 +166,12 @@ func (o *arenaOptions) join(cmd *cobra.Command, env *Env, args []string) error {
 		join += " --name " + o.name
 	}
 
-	argv := append([]string{harness.program, join}, args...)
+	argv := []string{harness.program}
+	if harness.message != "" {
+		argv = append(argv, harness.message)
+	}
+
+	argv = append(append(argv, join), args...)
 	if err = env.Exec(path, argv); err != nil {
 		return fmt.Errorf("start %s (%s): %w", harness.name, path, err)
 	}
@@ -166,22 +199,32 @@ func arenaConnectCommand(env *Env) *cobra.Command {
 }
 
 func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
-	harness, err := o.selected()
+	bridge, err := o.enter(cmd, env)
 	if err != nil {
 		return err
 	}
 
+	return bridge.Run(cmd.Context(), env.Stdin, env.Stdout)
+}
+
+// enter joins the room and returns what keeps the session there.
+func (o *arenaOptions) enter(cmd *cobra.Command, env *Env) (*arena.Bridge, error) {
+	harness, err := o.selected()
+	if err != nil {
+		return nil, err
+	}
+
 	if o.session == "" {
-		return exit.New(exit.Usage, "--session is required")
+		return nil, exit.New(exit.Usage, "--session is required")
 	}
 
 	if cmd.Flags().Changed("workspace") && o.workspace == "" {
-		return exit.New(exit.Usage, "--workspace needs a workspace ID")
+		return nil, exit.New(exit.Usage, "--workspace needs a workspace ID")
 	}
 
 	run, err := newGatewayRun(env, cmd, o.environment)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	hostname, err := run.service.Hostname()
@@ -193,7 +236,7 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 	client.Timeout = arenaTimeout
 
 	host := arena.Host{Harness: harness.name, Name: hostname, OS: runtime.GOOS, Version: buildInfo(env).Version}
-	bridge := arena.Bridge{Client: arena.Client{Origin: run.profile.Arena, HTTP: &client}, Host: host}
+	bridge := &arena.Bridge{Client: arena.Client{Origin: run.profile.Arena, HTTP: &client}, Host: host}
 	// The session belongs to the person and the workspace that it joined with.
 	asJoined := func(ctx context.Context, do func(accessToken string) error) error {
 		return asPerson(ctx, run, func(minted *gateway.Minted) error {
@@ -238,10 +281,10 @@ func (o *arenaOptions) connect(cmd *cobra.Command, env *Env) error {
 
 		return err
 	}); err != nil {
-		return err
+		return nil, err
 	}
 
-	return bridge.Run(cmd.Context(), env.Stdin, env.Stdout)
+	return bridge, nil
 }
 
 // asPerson calls Arena with the person's token, minting once more when Arena
