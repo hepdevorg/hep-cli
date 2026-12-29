@@ -509,8 +509,20 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	}
 
 	report := &statusReport{Env: r.profile.Name, Provider: r.profile.Provider, Installs: []statusEntry{}}
-	report.Session = r.sessionStatus(ctx, !r.profile.Overridden() && slices.ContainsFunc(installs,
-		func(install *gateway.Install) bool { return install.SignIn == gateway.SignInHep }))
+
+	// The harnesses that use hep's sign-in, and those that use the key.
+	var signedIn, keyed []string
+
+	for _, install := range installs {
+		switch {
+		case install.Auth == gateway.AuthKey:
+			keyed = append(keyed, install.Harness)
+		case install.SignIn == gateway.SignInHep && !r.profile.Overridden():
+			signedIn = append(signedIn, install.Harness)
+		}
+	}
+
+	report.Session = r.sessionStatus(ctx, signedIn)
 	detected := map[string]gateway.Detected{}
 
 	for _, d := range r.service.Detect(ctx) {
@@ -548,7 +560,7 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	key, location, err := r.service.Store.Load(r.profile.CredentialName())
 
 	// keyModels is the listing with the stored key, nil when not read.
-	var keyModels []gateway.Model
+	var keyModels modelLists
 
 	switch {
 	case err == nil && !gateway.ScopedKeyShape(key):
@@ -565,11 +577,12 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 			}
 		}
 
-		models, _, err := gateway.FetchModels(ctx, r.service.HTTP, r.profile, key, "hep-cli")
+		// Codex's status needs hep's own list, whatever it signs in with.
+		keyModels, err = r.listModels(ctx, key, append([]string{codex}, keyed...)...)
 		if err != nil {
 			report.ModelsError = err.Error()
 		} else {
-			report.Models, keyModels = len(models), models
+			report.Models = len(keyModels.of(codex))
 		}
 	case errors.Is(err, credentials.ErrNotFound):
 		report.Key = "missing"
@@ -578,15 +591,15 @@ func (r *gatewayRun) collectStatus(ctx context.Context) (*statusReport, error) {
 	}
 
 	for i, install := range installs {
-		served := report.Session.models
+		served := report.Session.models.of(install.Harness)
 		if install.Auth == gateway.AuthKey {
-			served = keyModels
+			served = keyModels.of(install.Harness)
 		}
 
 		report.Installs[i].Outdated = r.outdated(ctx, install, detected[install.Harness], served, key)
 
 		if install.Harness == codex {
-			r.codexStatus(ctx, &report.Installs[i], install, report.Session, keyModels)
+			r.codexStatus(ctx, &report.Installs[i], install, report.Session, keyModels.of(codex))
 		}
 
 		if install.Harness != claudeCode {

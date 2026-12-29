@@ -81,6 +81,8 @@ type fixture struct {
 	env      config.Source
 	// models replaces the fixture's model listing when set.
 	models string
+	// claudeCodeModels replaces it for Claude Code when set.
+	claudeCodeModels string
 	// refusal, when set, is the problem body of a 403 to every admitted
 	// model listing request.
 	refusal string
@@ -286,6 +288,10 @@ func newFixture(t *testing.T) *fixture {
 		list := modelList
 		if f.models != "" {
 			list = f.models
+		}
+
+		if f.claudeCodeModels != "" && r.Header.Get("X-Harness-ID") == "claude-code" {
+			list = f.claudeCodeModels
 		}
 
 		if r.URL.Path == "/v1/codex/models" {
