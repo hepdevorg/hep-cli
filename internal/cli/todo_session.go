@@ -29,7 +29,8 @@ const (
 	// the events of 100 items at once, a plan and its gate each.
 	maxTodoFollowed = 50
 	// todoSentAround is how far from the time hep sent a comment hepos Todo can
-	// say it was written: the two clocks differ.
+	// say it was written: the two clocks differ. One sent through hepos MCP can
+	// be written much later, as it can wait for a person to approve the call.
 	todoSentAround = time.Hour
 )
 
@@ -66,6 +67,7 @@ type todoKnown struct {
 type sentComment struct {
 	At     time.Time `json:"at"`
 	Digest string    `json:"digest"`
+	MCP    bool      `json:"mcp,omitempty"`
 }
 
 // todoSession is where hep keeps what it knows of an agent session.
@@ -179,7 +181,9 @@ func (t todoCommands) created(cmd *cobra.Command, items []client.NewItem, ids []
 // read the comment before its ID is known here. The function it answers records
 // what became of it. One that hepos Todo did not clearly refuse may stand, so it
 // stays known by its digest.
-func (t todoCommands) writing(cmd *cobra.Command, plan string, comment client.NewComment) func(int64, error) {
+func (t todoCommands) writing(
+	cmd *cobra.Command, plan string, comment client.NewComment, mcp bool,
+) func(int64, error) {
 	const loss = "this session may be told of its own comment"
 
 	at := todoClock(t.env)().UTC()
@@ -191,7 +195,7 @@ func (t todoCommands) writing(cmd *cobra.Command, plan string, comment client.Ne
 		}
 
 		return session.known.update(func(known *todoKnown) {
-			known.Sending = append(known.Sending, sentComment{At: at, Digest: digest})
+			known.Sending = append(known.Sending, sentComment{At: at, Digest: digest, MCP: mcp})
 		})
 	})
 
@@ -208,7 +212,7 @@ func (t todoCommands) writing(cmd *cobra.Command, plan string, comment client.Ne
 			}
 
 			return session.known.update(func(known *todoKnown) {
-				if sent := slices.Index(known.Sending, sentComment{At: at, Digest: digest}); sent >= 0 {
+				if sent := slices.Index(known.Sending, sentComment{At: at, Digest: digest, MCP: mcp}); sent >= 0 {
 					known.Sending = slices.Delete(known.Sending, sent, sent+1)
 				}
 
@@ -385,6 +389,8 @@ func (s todoSession) sent(known *todoKnown, plan string, c *client.Comment) (boo
 	digest, err := s.digest(plan, comment)
 
 	return slices.ContainsFunc(known.Sending, func(sent sentComment) bool {
-		return sent.Digest == digest && c.At.Sub(sent.At).Abs() < todoSentAround
+		later := c.At.Sub(sent.At)
+
+		return sent.Digest == digest && later > -todoSentAround && (sent.MCP || later < todoSentAround)
 	}), err
 }
