@@ -143,6 +143,12 @@ stays at 5 minutes, because an hour costs more to write.
   `PI_CACHE_RETENTION` in both. `short` keeps 5 minutes; `long` asks for an hour from the start.
 - For Claude Code see [One-hour cache](setup.md#one-hour-cache).
 
+### Which conversation a request belongs to
+
+omp, Pi, Claude Code, Codex and OpenCode send their own session ID with each request to hepos. hepos keeps it with the
+request's record, and a Virtual Model uses it to stay on one model for a conversation. In Pi, hep's extension adds it
+as `X-Session-ID`, only for hepos.
+
 ### Virtual Models in omp
 
 omp knows from a model's name what the model refuses. Claude Opus 5.6, for example, takes no `temperature` and no

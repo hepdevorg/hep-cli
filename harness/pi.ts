@@ -78,6 +78,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, listing);
   keepCacheAfterPause(pi, gateway);
+  nameConversation(pi, gateway);
 
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant" || message.provider !== provider || message.stopReason !== "error") return undefined;
@@ -85,6 +86,19 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
     const errorMessage = refusalText(gateway, message.errorMessage ?? "");
 
     return errorMessage === undefined ? undefined : { message: { ...message, errorMessage } };
+  });
+}
+
+/**
+ * Tells hepos which conversation a request belongs to. Pi says neither the
+ * model nor the provider of the request, so the provider's own headers mark
+ * it: no other provider gets the ID.
+ */
+function nameConversation(pi: Pick<ExtensionAPI, "on">, gateway: Gateway): void {
+  const marks = Object.entries(gateway.headers);
+
+  pi.on("before_provider_headers", ({ headers }, ctx) => {
+    if (marks.every(([name, value]) => headers[name] === value)) headers["X-Session-ID"] = ctx.sessionManager.getSessionId();
   });
 }
 
