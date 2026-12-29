@@ -121,7 +121,7 @@ func (t todoCommands) sendingThroughMCP(cmd *cobra.Command) error {
 	}
 
 	*t.auth = auth
-	t.writing(cmd, call.Input.ID, comment)
+	t.writing(cmd, call.Input.ID, comment, true)
 
 	return nil
 }

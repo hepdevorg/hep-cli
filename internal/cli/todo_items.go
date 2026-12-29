@@ -452,7 +452,7 @@ func (t todoCommands) comment() *cobra.Command {
 			}
 
 			comment := client.NewComment{Body: text, Harness: todoHarness(t.env.Source), Notes: notes}
-			wrote := t.writing(cmd, args[0], comment)
+			wrote := t.writing(cmd, args[0], comment, false)
 			id, err := c.Comment(ctx, args[0], comment)
 			wrote(id, err)
 

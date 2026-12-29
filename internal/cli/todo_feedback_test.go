@@ -844,8 +844,12 @@ func TestTodoFeedbackKnowsACommentSentThroughMCP(t *testing.T) {
 		t.Errorf("the record is %s (%v)", known, err)
 	}
 
-	if got := s.waits(func() { stands(s, sent("Why?")) }); got != "" {
-		t.Errorf("told of its own comment: %q", got)
+	for _, later := range []time.Duration{0, 26 * time.Hour} { // A person can approve the call days later.
+		s.clock = s.clock.Add(later)
+
+		if got := s.waits(func() { stands(s, sent("Why?")) }); got != "" {
+			t.Errorf("told of its own comment %v later: %q", later, got)
+		}
 	}
 
 	if out := s.must("feedback"); out != nothingNew {
