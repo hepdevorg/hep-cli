@@ -179,7 +179,11 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 
-	found, known := r.answers[request.URL.Path]
+	found, known := r.answers[request.URL.RequestURI()]
+	if !known {
+		found, known = r.answers[request.URL.Path]
+	}
+
 	if !known {
 		found = answer{http.StatusOK, "{}"}
 	}
