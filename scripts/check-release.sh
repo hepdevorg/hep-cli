@@ -68,13 +68,14 @@ EOF
 checksum install.sh >/dev/null
 checksum GOVERSION >/dev/null
 
+# macOS's sh (bash 3.2) ends $(...) at an unbalanced case pattern's ")".
 checksums=$(
     while read -r hash file; do
         case $file in
-            GOVERSION) path=$extras/$file ;;
-            install.sh) path=scripts/$file ;;
-            *.tar.gz) path=$dist/$file ;;
-            *) path=$(binary_path "$file") || exit 1 ;;
+            (GOVERSION) path=$extras/$file ;;
+            (install.sh) path=scripts/$file ;;
+            (*.tar.gz) path=$dist/$file ;;
+            (*) path=$(binary_path "$file") || exit 1 ;;
         esac
         printf '%s  %s\n' "$hash" "$path"
     done < "$sums"

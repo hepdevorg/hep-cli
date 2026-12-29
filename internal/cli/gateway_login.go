@@ -577,8 +577,8 @@ type modelsStatus struct {
 // sessionStatus is hep's own sign-in.
 type sessionStatus struct {
 	Models *modelsStatus `json:"models,omitempty"`
-	// models is the listing read with it, nil when not read.
-	models          []gateway.Model
+	// models are the listings read with it, nil when not read.
+	models          modelLists
 	Subject         string `json:"subject,omitempty"`
 	Email           string `json:"email,omitempty"`
 	Workspace       string `json:"workspace,omitempty"`
@@ -590,10 +590,23 @@ type sessionStatus struct {
 	SignedIn        bool   `json:"signed_in"`
 }
 
-// sessionStatus reads hep's sign-in and, when installs use it (check),
-// lists the models with a hepos Gateway token from it.
-func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStatus {
-	status := &sessionStatus{}
+// modelsFor is the check as harness id sees it: its own number of models.
+func (s *sessionStatus) modelsFor(id string) *modelsStatus {
+	listed := s.models.of(id)
+	if listed == nil {
+		return s.Models
+	}
+
+	models := *s.Models
+	models.Count = len(listed)
+
+	return &models
+}
+
+// sessionStatus reads hep's sign-in and lists the models of the harnesses ids,
+// which use it, with a hepos Gateway token from it.
+func (r *gatewayRun) sessionStatus(ctx context.Context, ids []string) *sessionStatus {
+	status, check := &sessionStatus{}, len(ids) > 0
 
 	session, location, err := r.service.LoadSession(r.profile)
 	// An unreachable keyring matters only when an install uses hep's
@@ -626,19 +639,14 @@ func (r *gatewayRun) sessionStatus(ctx context.Context, check bool) *sessionStat
 			session = minted.Session
 			status.AccessExpiresAt = timestamp(minted.Access.ExpiresAt)
 
-			var models []gateway.Model
-
-			models, _, err = gateway.FetchModels(ctx, r.service.HTTP, r.profile, []byte(minted.Access.Token), "hep-cli")
+			status.models, err = r.listModels(ctx, []byte(minted.Access.Token), ids...)
 			if exit.CodeOf(err) == exit.Auth {
 				err = errors.New(
 					"hepos Gateway refused access; check `hep workspaces list --env " + r.profile.Name + "`",
 				)
 			}
 
-			status.Models.OK, status.Models.Count = err == nil, len(models)
-			if err == nil {
-				status.models = models
-			}
+			status.Models.OK, status.Models.Count = err == nil, len(status.models.of(ids[0]))
 		}
 
 		if err != nil {
@@ -665,7 +673,7 @@ func (r *gatewayRun) signInOf(install *gateway.Install, session *sessionStatus) 
 		status := &signInStatus{
 			By: gateway.SignInHep, SignedIn: session.SignedIn, Subject: session.Subject, Email: session.Email,
 			Workspace: session.Workspace, WorkspaceName: session.WorkspaceName,
-			AccessExpiresAt: session.AccessExpiresAt, Models: session.Models,
+			AccessExpiresAt: session.AccessExpiresAt, Models: session.modelsFor(install.Harness),
 			Error: session.Error,
 		}
 		if !session.SignedIn {

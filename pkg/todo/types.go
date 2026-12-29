@@ -74,13 +74,38 @@ type Lease struct {
 
 // Answer is an answered decision a task waited on.
 type Answer struct {
-	Decision string    `json:"decision"`
-	Question string    `json:"question"`
-	Answer   string    `json:"answer"`
-	Label    string    `json:"label"`
-	Note     string    `json:"note,omitempty"`
-	By       string    `json:"by"`
-	At       time.Time `json:"at"`
+	Decision string `json:"decision"`
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+	Label    string `json:"label"`
+	Note     string `json:"note,omitempty"`
+	AnswerNotes
+	By string    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+// AnswerNotes are the notes a person sent with their answer to a plan's gate,
+// all empty when there are none: the notes of an approval are conditions on the
+// plan's tasks. Those that did not fit the read are left out whole, the last
+// first, and NotesLeftOut counts them: Comment has them all, which is the first
+// that Client.Comments of Plan after Comment-1 answers (grant todo.read).
+type AnswerNotes struct {
+	Plan         string       `json:"plan,omitempty"`
+	Comment      int64        `json:"comment,omitempty"`
+	Notes        []AnswerNote `json:"notes,omitempty"`
+	NotesLeftOut int          `json:"notes_left_out,omitempty"`
+}
+
+// AnswerNote is a note on the plan as the answer it was sent with reads. ID,
+// Follows and an empty Passage are as in PlanNote; a note that follows another
+// is on the passage of their thread.
+type AnswerNote struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	Part     string `json:"part"`
+	Passage  string `json:"passage,omitempty"`
+	Text     string `json:"text"`
+	Follows  string `json:"follows,omitempty"`
 }
 
 // Orientation is where an item sits: its kind, board (its task's, for a

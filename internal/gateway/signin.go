@@ -562,13 +562,14 @@ func decodeClaims(token string) Claims {
 const maxClaim = 128
 
 // Clean makes text from the issuer, a token or another program safe to
-// print: no control, format or bidirectional characters (they could rewrite
-// the terminal or disguise what is shown), at most limit bytes.
+// print: no control, format or bidirectional characters and no line or
+// paragraph separators (they could rewrite the terminal or disguise what is
+// shown), at most limit bytes.
 func Clean(text string, limit int) string {
 	var b strings.Builder
 
 	for _, r := range text {
-		if r == utf8.RuneError || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			continue
 		}
 

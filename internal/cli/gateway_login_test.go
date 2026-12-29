@@ -589,7 +589,8 @@ type gatewayStatus struct {
 			} `json:"models"`
 			SignedIn bool `json:"signed_in"`
 		} `json:"sign_in"`
-		Drift []string `json:"drift"`
+		Drift    []string `json:"drift"`
+		Outdated bool     `json:"outdated"`
 	} `json:"installs"`
 }
 

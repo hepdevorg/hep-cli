@@ -116,6 +116,7 @@ test race: need-vtc
 test-vx: need-vxtest
 	"$(VXTEST)" -all -no-tui -count=1 $${GO_TEST_SCHEDULE:-} $(GO_PACKAGES)
 test-installer:
+	@for script in scripts/*.sh; do sh -n "$$script" || exit 1; done
 	sh scripts/test-install.sh
 need-node:
 	@$(NODE) -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || { printf '%s\n' 'Node 22.18 or later (built-in TypeScript type stripping) is required; set NODE.' >&2; exit 1; }

@@ -6,15 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/sys/unix"
 
 	hepa "github.com/hepdevorg/hep-cli/pkg/approvals"
 
@@ -23,23 +20,9 @@ import (
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
-const (
-	// answersOverlap is how far a read reaches back before the last one's
-	// time: an answer counts from when its transaction began, not ended.
-	answersOverlap = 2 * time.Minute
-	// listenCheck is how often a listener looks whether its harness and
-	// session are still there.
-	listenCheck = 5 * time.Second
-	// The pauses after a failed read, doubling from the first to the last.
-	firstRetry = 30 * time.Second
-	lastRetry  = 5 * time.Minute
-)
-
-type answersFlags struct {
-	session string
-	wait    bool
-	while   int
-}
+// answersOverlap is how far a read reaches back before the last one's
+// time: an answer counts from when its transaction began, not ended.
+const answersOverlap = 2 * time.Minute
 
 // answerView is an answer as `hep approvals answers` prints it: Images are
 // the files its screenshots were saved to.
@@ -50,7 +33,7 @@ type answerView struct {
 }
 
 func approvalsAnswersCommand(env *Env, envName *string) *cobra.Command {
-	var flags answersFlags
+	var flags listenFlags
 
 	command := &cobra.Command{
 		Use:   "answers [ID...]",
@@ -80,34 +63,16 @@ func approvalsAnswersCommand(env *Env, envName *string) *cobra.Command {
 		},
 	}
 
-	command.Flags().BoolVar(&flags.wait, "wait", false, "Wait until there is an answer to tell the session of")
-	command.Flags().StringVar(&flags.session, "session", "",
-		"The agent session's ID (default: the one this command runs in)")
-	command.Flags().IntVar(&flags.while, "while", 0, "With --wait: stop when the process with this ID ends")
+	flags.add(command.Flags(), "Wait until there is an answer to tell the session of")
 
 	return command
 }
 
-func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags answersFlags) error {
-	if flags.while < 0 || flags.while != 0 && !flags.wait {
-		return exit.New(exit.Usage, "--while is a process ID, with --wait")
-	}
-
-	if flags.session != "" && !sessionID.MatchString(flags.session) {
-		return exit.New(exit.Usage, "--session is an agent session's ID")
-	}
-
-	session := flags.session
-	if sessions := agentSessions(env.Source); session == "" && len(sessions) != 0 {
-		session = sessions[0]
-	}
-
-	if session == "" && (flags.wait || len(args) == 0) {
-		return exit.New(exit.Usage, "hep runs in no agent session it knows; name the proposals whose answers to show")
-	}
-
-	if flags.wait && len(args) != 0 {
-		return exit.New(exit.Usage, "--wait listens for everything the session proposed; name no proposals")
+func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags listenFlags) error {
+	session, err := flags.of(env.Source, len(args) != 0, "name the proposals whose answers to show",
+		"--wait listens for everything the session proposed; name no proposals")
+	if err != nil {
+		return err
 	}
 
 	profile, err := lookupProfile(env, cmd, envName)
@@ -115,16 +80,16 @@ func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 		return err
 	}
 
-	var file sessionFile
+	var file sessionFile[sessionLog]
 
 	if session != "" {
-		if file, err = openSession(env.Source, profile, session); err != nil {
+		if file, err = openSession[sessionLog](env.Source, approvalsState, sessionsDir, profile, session); err != nil {
 			return err
 		}
 	}
 
 	if flags.wait {
-		return listen(env, cmd, profile, file, flags.while)
+		return waitForAnswers(env, cmd, profile, file, flags.while)
 	}
 
 	return showAnswers(env, cmd, profile, file, args)
@@ -132,7 +97,9 @@ func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 
 // showAnswers prints the answers the session hasn't read, or every answer on
 // the named proposals, and then records them as read.
-func showAnswers(env *Env, cmd *cobra.Command, profile gateway.Profile, file sessionFile, named []string) error {
+func showAnswers(
+	env *Env, cmd *cobra.Command, profile gateway.Profile, file sessionFile[sessionLog], named []string,
+) error {
 	log := &sessionLog{}
 
 	if file.path != "" {
@@ -241,7 +208,7 @@ func (r *approvalsRun) saveImages(ctx context.Context, answer *hepa.Answer) ([]s
 		return nil, nil
 	}
 
-	dir, err := approvalsStateDir(r.env.Source)
+	dir, err := productStateDir(r.env.Source, approvalsState)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +226,7 @@ func (r *approvalsRun) saveImages(ctx context.Context, answer *hepa.Answer) ([]s
 			return nil, errors.New("hepos Approvals sent a screenshot hep doesn't know how to save")
 		}
 
-		path := filepath.Join(dir, "images", answer.ID+"-"+strconv.Itoa(i+1)+extension)
+		path := filepath.Join(dir, imagesDir, answer.ID+"-"+strconv.Itoa(i+1)+extension)
 		if err = credentials.WritePrivateFile(path, image.Data); err != nil {
 			return nil, err
 		}
@@ -356,9 +323,11 @@ func printAnswers(cmd *cobra.Command, envName string, views []answerView, named 
 	return out.Flush()
 }
 
-// listen asks until there is something to tell the session, says who
+// waitForAnswers asks until there is something to tell the session, says who
 // answered what, and records that it did.
-func listen(env *Env, cmd *cobra.Command, profile gateway.Profile, file sessionFile, while int) error {
+func waitForAnswers(
+	env *Env, cmd *cobra.Command, profile gateway.Profile, file sessionFile[sessionLog], while int,
+) error {
 	// Most sessions never propose anything: say so before anything else.
 	log, err := file.read()
 	if err != nil {
@@ -370,110 +339,72 @@ func listen(env *Env, cmd *cobra.Command, profile gateway.Profile, file sessionF
 		return nothing
 	}
 
-	release, err := gateway.LockFile(file.path+".listen", "waiting for this session's answers", 0)
-	if err != nil {
-		return err
+	listener := newListener(file.path, profile, while, approvalsClock(env))
+	if env.Approvals != nil && env.Approvals.Sleep != nil {
+		listener.sleep = env.Approvals.Sleep
 	}
-	defer release()
-
-	listener, err := newListener(env, profile, file, while)
-	if err != nil {
-		return err
-	}
-	defer listener.leave()
 
 	var (
 		run   *approvalsRun
 		since time.Time
-		retry = firstRetry
 	)
 
-	for {
-		if log, err = file.read(); err != nil {
-			return err
+	return listener.listen(cmd.Context(), func(ctx context.Context) (asked, error) {
+		log, err := file.read()
+		if err != nil {
+			return asked{}, err
 		}
 
 		ids := log.listening(listener.now())
 		if len(ids) == 0 {
-			return nothing
+			return asked{}, nothing
 		}
 
-		// An ended sign-in or a lost network only delays: the person may sign
-		// in again, or the laptop wake up.
 		if run == nil {
 			run, err = newApprovalsRun(env, cmd, profile.Name)
 		}
 
 		var page hepa.AnswerPage
 		if err == nil {
-			page, err = run.client.Answers(cmd.Context(), ids, since)
+			page, err = run.client.Answers(ctx, ids, since)
 		}
 
 		if err != nil {
-			if cmd.Context().Err() != nil {
-				return err
-			}
-
-			if code := exit.CodeOf(answersError(err)); code == exit.Blocked || code == exit.Usage {
-				return answersError(err)
-			}
-
 			run = nil
 
-			if err = listener.pause(cmd.Context(), retry); err != nil {
-				return err
-			}
-
-			retry = min(2*retry, lastRetry)
-
-			continue
+			return asked{lost: answersError(err)}, nil
 		}
-
-		retry = firstRetry
 
 		var untold []hepa.Answer
 
 		for i := range page.Answers {
-			if answer := &page.Answers[i]; log.untold(answer, while) {
+			if answer := &page.Answers[i]; log.unread(answer) && log.Told.due(answer.ID, while) {
 				untold = append(untold, *answer)
 			}
 		}
 
 		if len(untold) != 0 {
-			return tell(cmd, profile, file, while, untold)
+			return asked{told: true}, tell(cmd, profile, file, while, untold)
 		}
 
 		if page.More {
 			since = page.Answers[len(page.Answers)-1].At
 
-			continue
+			return asked{}, nil
 		}
 
 		since = page.Now.Add(-answersOverlap)
 
-		if err = listener.pause(cmd.Context(), listenPause(listener.now().Sub(log.last()))); err != nil {
-			return err
-		}
-	}
-}
-
-// listenPause is the pause between two reads: people mostly answer soon
-// after a proposal, and an old one can wait a minute.
-func listenPause(age time.Duration) time.Duration {
-	switch {
-	case age < 10*time.Minute:
-		return 5 * time.Second
-	case age < time.Hour:
-		return 15 * time.Second
-	default:
-		return time.Minute
-	}
+		return asked{pause: listenPause(listener.now().Sub(log.last()))}, nil
+	})
 }
 
 // tell prints the note that starts the session again. It names who answered
 // which proposal, and leaves what they wrote to `hep approvals answers`,
 // which the agent reads as an answer of a command it ran.
-func tell(cmd *cobra.Command, profile gateway.Profile, file sessionFile, process int, untold []hepa.Answer) error {
+func tell(
+	cmd *cobra.Command, profile gateway.Profile, file sessionFile[sessionLog], process int, untold []hepa.Answer,
+) error {
 	lines := make([]string, 0, len(untold)+1)
 
 	for i := range untold {
@@ -491,24 +422,14 @@ func tell(cmd *cobra.Command, profile gateway.Profile, file sessionFile, process
 	lines = append(lines, "This is the next step of your work: run `"+command+"` to read it, and act on it.")
 
 	if err := file.update(func(log *sessionLog) {
-		if log.Told == nil {
-			log.Told = map[string]toldAnswer{}
-		}
-
 		for i := range untold {
-			log.Told[untold[i].ID] = toldAnswer{Times: log.Told[untold[i].ID].Times + 1, Process: process}
+			log.Told.add(untold[i].ID, process)
 		}
 	}); err != nil {
 		return err
 	}
 
-	if jsonOutput(cmd) {
-		return printJSON(cmd, map[string]any{"note": strings.Join(lines, "\n")})
-	}
-
-	_, err := fmt.Fprintln(cmd.OutOrStdout(), strings.Join(lines, "\n"))
-
-	return err
+	return printNote(cmd, lines)
 }
 
 // envFlag is what a command hep suggests needs to reach the same environment.
@@ -518,79 +439,4 @@ func envFlag(name string) string {
 	}
 
 	return " --env " + name
-}
-
-// listener is one `hep approvals answers --wait`, for as long as its harness
-// runs and still shows its session.
-type listener struct {
-	now   func() time.Time
-	sleep func(context.Context, time.Duration) error
-	// while is the harness's process, 0 for none. claim is the file that
-	// names the session that process listens for, and session this one.
-	while          int
-	claim, session string
-}
-
-func newListener(env *Env, profile gateway.Profile, file sessionFile, while int) (*listener, error) {
-	l := &listener{now: approvalsClock(env), sleep: sleep, while: while, session: filepath.Base(file.path)}
-
-	if env.Approvals != nil && env.Approvals.Sleep != nil {
-		l.sleep = env.Approvals.Sleep
-	}
-
-	if while == 0 {
-		return l, nil
-	}
-
-	// A harness can move to another session (/clear, /new, /resume) and stay
-	// the same process: the listener of its new session takes over, and the
-	// plugin removes the claim when that session has none. Each environment's
-	// plugin has its own listener.
-	l.claim = filepath.Join(filepath.Dir(file.path), "process-"+strconv.Itoa(while)+"-"+profile.StoreName())
-
-	return l, credentials.WritePrivateFile(l.claim, []byte(l.session))
-}
-
-// leave forgets the claim, unless another session's listener holds it now.
-func (l *listener) leave() {
-	if l.claim != "" && l.claimed() {
-		//nolint:errcheck,gosec // A claim that stays names a listener that is gone, and the next one replaces it.
-		os.Remove(l.claim)
-	}
-}
-
-func (l *listener) claimed() bool {
-	body, err := credentials.ReadPrivateFile(l.claim)
-
-	return err == nil && string(body) == l.session
-}
-
-// pause waits, and ends the listener when nobody is left to tell.
-func (l *listener) pause(ctx context.Context, pause time.Duration) error {
-	for end := l.now().Add(pause); ; {
-		if l.while != 0 && (errors.Is(unix.Kill(l.while, 0), unix.ESRCH) || !l.claimed()) {
-			return exit.New(exit.NotFound, "the agent session ended")
-		}
-
-		left := end.Sub(l.now())
-		if left <= 0 {
-			return nil
-		}
-
-		if err := l.sleep(ctx, min(left, listenCheck)); err != nil {
-			return err
-		}
-	}
-}
-
-func sleep(ctx context.Context, pause time.Duration) error {
-	timer := time.NewTimer(pause)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
