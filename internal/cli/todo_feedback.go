@@ -47,7 +47,10 @@ type todoFeedbacks struct {
 }
 
 func (t todoCommands) feedback() *cobra.Command {
-	var flags listenFlags
+	var (
+		flags   listenFlags
+		sending bool
+	)
 
 	command := &cobra.Command{
 		Use:   "feedback [PLAN...]",
@@ -58,7 +61,9 @@ func (t todoCommands) feedback() *cobra.Command {
 			"--wait keeps asking until a person comments or answers the gate, or another agent leaves notes, " +
 			"through lost connections and ended sign-ins. It prints who did what, never what they wrote. The hepos " +
 			"plugin runs it while the agent is idle. It exits 3 when the session published no plan in the last 14 " +
-			"days, and 6 when another hep already waits for the session.",
+			"days, and 6 when another hep already waits for the session.\n\n" +
+			"--sending is for a hook that runs before the todo_comment tool of hepos MCP. It reads the call from " +
+			"stdin and leaves that comment out as the session's own. It stores no text and prints nothing.",
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(onlyShaped(args, todoItemID)) != len(args) {
 				return exit.New(exit.Usage, "name at most 20 plans by their IDs, such as TODO-9")
@@ -67,13 +72,58 @@ func (t todoCommands) feedback() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if sending {
+				return t.sendingThroughMCP(cmd)
+			}
+
 			return t.runFeedback(cmd, args, flags)
 		},
 	}
 
 	flags.add(command.Flags(), "Wait until there is something to tell the session of")
+	command.Flags().BoolVar(&sending, "sending", false,
+		"Take the todo_comment call on stdin for this session's own, before a harness makes it")
+	command.PreRunE = func(cmd *cobra.Command, args []string) error {
+		if sending && (len(args) != 0 || cmd.Flags().Changed("wait") || cmd.Flags().Changed("session") ||
+			cmd.Flags().Changed("while")) {
+			return exit.New(exit.Usage, "--sending takes no plans and no other flag of feedback")
+		}
+
+		return nil
+	}
 
 	return command
+}
+
+// sendingThroughMCP records the comment that the session is about to send with
+// the todo_comment tool of hepos MCP, where hep never sees it or its answer.
+func (t todoCommands) sendingThroughMCP(cmd *cobra.Command) error {
+	var call struct {
+		Input struct {
+			client.NewComment
+
+			ID string `json:"id"`
+		} `json:"tool_input"`
+	}
+
+	if err := readTodoJSON(cmd, "-", &call); err != nil {
+		return err
+	}
+
+	comment := call.Input.NewComment
+	if !todoItemID.MatchString(call.Input.ID) || comment.Body == "" && len(comment.Notes) == 0 {
+		return exit.New(exit.Usage, "--sending reads a call of the todo_comment tool")
+	}
+
+	auth, err := todoIdentity(t.env, cmd, *t.envName)
+	if err != nil {
+		return err
+	}
+
+	*t.auth = auth
+	t.writing(cmd, call.Input.ID, comment)
+
+	return nil
 }
 
 func (t todoCommands) runFeedback(cmd *cobra.Command, args []string, flags listenFlags) error {
