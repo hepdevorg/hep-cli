@@ -57,7 +57,7 @@ func (r *gatewayRun) listModels(ctx context.Context, credential []byte, ids ...s
 		}
 
 		for _, id := range skipped {
-			fmt.Fprintf(r.errOut(), "hep: skipped a model with an invalid ID: %q\n", id)
+			r.env.noteOnce(fmt.Sprintf("hep: skipped a model with an invalid ID: %q", id))
 		}
 
 		lists[listedAs(id)] = models
