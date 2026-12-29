@@ -310,12 +310,13 @@ func TestTodoPrimeHookLetsARefreshFinish(t *testing.T) {
 
 	ring := memRing{secrets: map[string]string{}}
 	env := todoSignedInEnv(t, ring, func() (*http.Response, error) {
-		<-time.After(200 * time.Millisecond)
+		<-time.After(1200 * time.Millisecond)
 
 		return todoAuthReply(http.StatusOK, `{"access_token":"`+todoAccess+`","refresh_token":"`+todoRotated+
 			`","token_type":"Bearer","expires_in":300}`), nil
 	})
-	env.Todo.HookTimeout = 50 * time.Millisecond
+	// Long enough for the refresh to begin on a busy machine.
+	env.Todo.HookTimeout = time.Second
 
 	if code, output := runTodoAuthCLI(env, "todo", "prime", "--hook"); code != 0 || output != "" {
 		t.Fatalf("exit=%d, output=%q", code, output)

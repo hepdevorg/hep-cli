@@ -71,6 +71,9 @@ func newPlanServer(t *testing.T) *planServer {
 	}
 	s.env = todoTestEnv(t, s.answer)
 	s.env.Source["PI_SESSION_ID"], s.env.Source["OMPCODE"] = ompSessionID, "1"
+	// A hook that runs out of time leaves its request behind, which would then
+	// reach the server beside the next command's.
+	s.env.Todo.HookTimeout, s.env.Todo.HookLimit = time.Minute, time.Minute
 	s.env.Todo.Now = func() time.Time { return s.clock }
 	s.env.Todo.Sleep = func(ctx context.Context, pause time.Duration) error {
 		s.clock = s.clock.Add(pause)
@@ -1711,7 +1714,6 @@ func TestTodoPrimeHookPrintsTheBriefWhateverTheComments(t *testing.T) {
 
 	run := *s.env
 	run.Stdin, run.Stdout, run.Stderr = strings.NewReader(""), &printed, &printed
-	run.Todo.HookTimeout = 100 * time.Millisecond
 
 	reads := 0
 	s.before = func(request *http.Request) *http.Response {
@@ -1723,7 +1725,9 @@ func TestTodoPrimeHookPrintsTheBriefWhateverTheComments(t *testing.T) {
 			t.Errorf("the brief waits for the comments: %q", printed.String())
 		}
 
-		<-request.Context().Done()
+		if end, ok := request.Context().Deadline(); !ok || time.Until(end) > run.Todo.HookTimeout {
+			t.Error("the comments have more time than the hook")
+		}
 
 		return todoTestResponse(http.StatusGatewayTimeout, `{}`)
 	}
@@ -1737,8 +1741,6 @@ func TestTodoPrimeHookPrintsTheBriefWhateverTheComments(t *testing.T) {
 	if out := s.must("prime", "--hook", "--json"); reads != 1 || !strings.Contains(out, `"loop":"Work."`) {
 		t.Errorf("%d reads: %s", reads, out)
 	}
-
-	run.Todo.HookTimeout = 0
 
 	for _, test := range []struct {
 		loop int
