@@ -17,7 +17,7 @@
 | [hepos Arena](commands/arena.md) (alpha) | Bring your agents into chat rooms. |
 | [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What to read](commands/history.md#what-to-read-historyyaml), [Profiles](commands/history.md#profiles), [Background process](commands/history.md#the-background-process), [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
-| [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep key link](commands/account.md#hep-key-link), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
+| [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep key link](commands/account.md#hep-key-link), [hep projects](commands/account.md#hep-projects), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
 | [Conventions](commands/conventions.md) | Exit codes, credentials, service URLs and update checks. [Exit codes](commands/conventions.md#exit-codes), [Credentials](commands/conventions.md#credentials), [Service URLs](commands/conventions.md#service-urls), [Update check](commands/conventions.md#update-check) |
 
 ## Commands
@@ -65,6 +65,7 @@
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
 | `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
+| `hep projects list\|create\|update [--env] [--json]` | List, add or change the selected workspace's [projects and their repositories](commands/account.md#hep-projects) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
