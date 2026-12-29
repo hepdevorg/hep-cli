@@ -29,6 +29,9 @@ const (
 	// todoHookLimit bounds prime --hook in all, a sign-in refresh it lets
 	// finish included.
 	todoHookLimit = 10 * time.Second
+	// todoBriefBytes and todoHookBytes are the size of a brief and of a hook's, as hepos Todo has them.
+	todoBriefBytes = 6000
+	todoHookBytes  = 2000
 	// todoCursorWait is how long prime waits for another one's cursor.
 	todoCursorWait = 30 * time.Second
 )
@@ -42,6 +45,7 @@ type todoBrief struct {
 	path   string // where its cursor is kept; "" when this brief does not hold it
 	unlock func()
 	env    string
+	limit  int // the most bytes notes may fill its text up to
 }
 
 func (b *todoBrief) close() {
@@ -100,7 +104,11 @@ func (t todoCommands) brief(cmd *cobra.Command, hook bool) (*todoBrief, error) {
 		return nil, err
 	}
 
-	brief := &todoBrief{env: auth.profile.Name}
+	brief := &todoBrief{env: auth.profile.Name, limit: todoBriefBytes}
+	if hook {
+		brief.limit = todoHookBytes
+	}
+
 	warn := t.env.warnOnce(cmd.ErrOrStderr())
 
 	path, err := todoCursorPath(t.env, auth)

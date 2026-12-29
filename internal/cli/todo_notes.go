@@ -34,6 +34,9 @@ const (
 	maxTodoNoted   = 8000
 )
 
+// todoApprove is the key of the option that approves the plan of a gate.
+const todoApprove = "approve"
+
 // maxTodoRestarts bounds how often a plan that changes meanwhile has its comments read from the first again.
 const maxTodoRestarts = 3
 
@@ -87,7 +90,10 @@ type todoFullPlan struct {
 }
 
 // todoComments answers the comments of the plan id: those already read and every page after them.
-func todoComments(ctx context.Context, c *client.Client, id string, read client.Comments) (client.Comments, error) {
+// Read again from the first, they begin after the comment after.
+func todoComments(
+	ctx context.Context, c *client.Client, id string, after int64, read client.Comments,
+) (client.Comments, error) {
 	restarts := 0
 
 	for {
@@ -97,14 +103,14 @@ func todoComments(ctx context.Context, c *client.Client, id string, read client.
 		}
 
 		// The plan changed between two pages, and with it the places of its notes: read all of them again.
-		if read.Next != 0 && page.Revision != read.Revision {
+		if read.Next != after && page.Revision != read.Revision {
 			if restarts++; restarts > maxTodoRestarts {
 				return read, todoReadFailed(
 					"the plan keeps changing while its comments are read; try again in a moment",
 				)
 			}
 
-			read = client.Comments{}
+			read = client.Comments{Comments: []client.Comment{}, Next: after}
 
 			continue
 		}
@@ -535,12 +541,53 @@ func writeTodoPlanComments(text *strings.Builder, comments []client.Comment) {
 		writeTodoQuote(text, "  ", words)
 
 		for j := range comment.Notes {
-			writeTodoNote(text, &comment.Notes[j])
+			writeTodoNote(text, &comment.Notes[j], true)
 		}
 	}
 }
 
-func writeTodoNote(text *strings.Builder, note *client.PlanNote) {
+// writeTodoAnswerNotes prints the notes that came with an answer to a plan's gate.
+func writeTodoAnswerNotes(cmd *cobra.Command, text *strings.Builder, answer string, with *client.AnswerNotes) {
+	if len(with.Notes) != 0 {
+		fmt.Fprintf(text, "  With notes on plan %s", todoText(with.Plan))
+
+		if answer == todoApprove {
+			text.WriteString(", which are conditions on its work")
+		}
+
+		text.WriteString(":\n")
+	}
+
+	for i := range with.Notes {
+		note := &with.Notes[i]
+		writeTodoNote(text, &client.PlanNote{
+			ID: note.ID, Revision: note.Revision, Part: note.Part, Passage: note.Passage, Text: note.Text,
+			Follows: note.Follows,
+		}, false)
+	}
+
+	if with.NotesLeftOut == 0 {
+		return
+	}
+
+	fmt.Fprintf(text, "  Notes left out here: %d", with.NotesLeftOut)
+
+	if answer == todoApprove {
+		text.WriteString(", which are conditions on the plan's work")
+	}
+
+	// The command is there to be pasted into a shell: nothing but an ID of the server's goes into it.
+	if todoItemID.MatchString(with.Plan) && with.Comment > 0 {
+		fmt.Fprintf(text, ". Read all of them with: %s", commandHint(cmd,
+			fmt.Sprintf("hep todo show %s --comments-after %d", with.Plan, with.Comment-1)))
+	}
+
+	text.WriteByte('\n')
+}
+
+// writeTodoNote prints a note, and with placed whether its passage is still in the plan: an answer's notes
+// do not say it.
+func writeTodoNote(text *strings.Builder, note *client.PlanNote, placed bool) {
 	fmt.Fprintf(text, "  Note %s on %s at revision %d", todoText(note.ID), todoText(note.Part), note.Revision)
 
 	if note.Follows != "" {
@@ -554,6 +601,8 @@ func writeTodoNote(text *strings.Builder, note *client.PlanNote) {
 	switch {
 	case note.Passage == "":
 		text.WriteString(", its passage redacted\n")
+	case !placed:
+		text.WriteByte('\n')
 	case note.Place == nil:
 		text.WriteString(", out of place: its passage changed, is gone or cannot be told from another\n")
 	default:
