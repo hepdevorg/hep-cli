@@ -110,7 +110,7 @@ var todoRefusals = map[string]todoRefusal{
 }
 
 var (
-	todoItemID    = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]{1,12}$`)
+	todoItemID    = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]{1,18}$`)
 	todoCriterion = regexp.MustCompile(`^AC-[0-9]{1,3}$`)
 	todoFieldPath = regexp.MustCompile(`^[a-z_]{1,40}(\[[0-9]{0,6}\])?(\.[a-z_]{1,40}(\[[0-9]{0,6}\])?){0,6}$`)
 )

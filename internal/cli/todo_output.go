@@ -75,9 +75,9 @@ func printTodo(cmd *cobra.Command, result any) error {
 			fmt.Fprintf(&text, "Next page: --after %d\n", value.Next)
 		}
 	case todoBrief:
-		writeTodoBrief(&text, &value)
+		writeTodoBrief(cmd, &text, &value)
 	case client.Lean:
-		writeTodoLean(&text, &value)
+		writeTodoLean(cmd, &text, &value)
 	case todoNoClaim:
 		text.WriteString("No ready task.\n")
 
@@ -102,19 +102,19 @@ func printTodo(cmd *cobra.Command, result any) error {
 
 		if value.Next != nil {
 			text.WriteString("Next claim:\n")
-			writeTodoLean(&text, value.Next)
+			writeTodoLean(cmd, &text, value.Next)
 		}
 	case todoPlan:
 		writeTodoPlacesRevision(&text, value.Rev, value.CommentsRevision)
-		writeTodoLean(&text, &value.Lean)
+		writeTodoLean(cmd, &text, &value.Lean)
 		writeTodoPlanComments(&text, value.Comments)
 	case client.Item:
-		writeTodoItem(&text, &value)
+		writeTodoItem(cmd, &text, &value)
 	case todoFullPlan:
 		writeTodoPlacesRevision(&text, value.Rev, value.CommentsRevision)
-		writeTodoItem(&text, &value.Item)
+		writeTodoItem(cmd, &text, &value.Item)
 	case todoDecision:
-		writeTodoItem(&text, &value.Item)
+		writeTodoItem(cmd, &text, &value.Item)
 		fmt.Fprintf(&text, "Answer in the console: %s\n", todoText(value.Inbox))
 	case todoCreated:
 		for i, id := range value.IDs {
@@ -173,7 +173,28 @@ func writeTodoIDs(text *strings.Builder, label string, ids []string) {
 	}
 }
 
-func writeTodoBrief(text *strings.Builder, brief *todoBrief) {
+// writeTodoBrief prints a brief. Laid out as text its notes can outgrow the bytes hepos Todo fitted them in, so
+// those past the limit are left out as it leaves them out: whole, the last first, of the oldest answer first.
+// The line that counts them stays even past the limit: an agent that does not know of conditions is worse than
+// some bytes more.
+func writeTodoBrief(cmd *cobra.Command, text *strings.Builder, brief *todoBrief) {
+	for {
+		writeTodoBriefText(cmd, text, brief)
+
+		oldest := slices.IndexFunc(brief.Answered, func(a client.Answer) bool { return len(a.Notes) != 0 })
+		if oldest < 0 || text.Len() <= brief.limit {
+			return
+		}
+
+		answer := &brief.Answered[oldest]
+		answer.Notes = answer.Notes[:len(answer.Notes)-1]
+		answer.NotesLeftOut++
+
+		text.Reset()
+	}
+}
+
+func writeTodoBriefText(cmd *cobra.Command, text *strings.Builder, brief *todoBrief) {
 	fmt.Fprintf(text, "hepos Todo workspace: %s (%s)\n", todoText(brief.Workspace.Key), todoText(brief.Workspace.ID))
 	fmt.Fprintf(text, "You are: %s (%s)\n", todoText(brief.Actor.Principal), todoText(brief.Actor.Credential))
 	writeTodoFields(text, [][2]string{
@@ -192,7 +213,7 @@ func writeTodoBrief(text *strings.Builder, brief *todoBrief) {
 	}
 
 	for i := range brief.Answered {
-		writeTodoAnswer(text, &brief.Answered[i])
+		writeTodoAnswer(cmd, text, &brief.Answered[i])
 	}
 
 	for _, ready := range brief.Ready {
@@ -253,9 +274,9 @@ func writeTodoRow(text *strings.Builder, row *client.Row) {
 	text.WriteByte('\n')
 }
 
-func writeTodoLean(text *strings.Builder, item *client.Lean) {
+func writeTodoLean(cmd *cobra.Command, text *strings.Builder, item *client.Lean) {
 	fmt.Fprintf(text, "%s  %s\n", todoText(item.ID), todoText(item.Title))
-	writeTodoLeanDetails(text, item)
+	writeTodoLeanDetails(cmd, text, item)
 }
 
 func writeTodoURL(text *strings.Builder, item *client.Summary) {
@@ -314,7 +335,7 @@ func writeTodoHandoff(text *strings.Builder, handoff *client.Handoff) {
 
 // writeTodoAnswer prints the option chosen with its label; a free-text answer
 // is "other" with the text as its label.
-func writeTodoAnswer(text *strings.Builder, answer *client.Answer) {
+func writeTodoAnswer(cmd *cobra.Command, text *strings.Builder, answer *client.Answer) {
 	fmt.Fprintf(text, "Answer %s: %s — %s", todoText(answer.Decision), todoText(answer.Question),
 		todoText(answer.Answer))
 
@@ -327,9 +348,11 @@ func writeTodoAnswer(text *strings.Builder, answer *client.Answer) {
 	if answer.Note != "" {
 		fmt.Fprintf(text, "  Note: %s\n", todoText(answer.Note))
 	}
+
+	writeTodoAnswerNotes(cmd, text, answer.Answer, &answer.AnswerNotes)
 }
 
-func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
+func writeTodoLeanDetails(cmd *cobra.Command, text *strings.Builder, item *client.Lean) {
 	writeTodoOrientation(text, &item.Orientation)
 	writeTodoFields(text, [][2]string{{"Acceptance", item.Acceptance}, {"Body", item.Body}})
 
@@ -340,7 +363,7 @@ func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
 	}
 
 	for i := range item.Answers {
-		writeTodoAnswer(text, &item.Answers[i])
+		writeTodoAnswer(cmd, text, &item.Answers[i])
 	}
 
 	if item.AnswersNext != 0 {
@@ -362,7 +385,7 @@ func writeTodoLeanDetails(text *strings.Builder, item *client.Lean) {
 
 // writeTodoItem prints the full read for a person: priority by name, the
 // references with who added them, and the nested parts as escaped JSON.
-func writeTodoItem(text *strings.Builder, item *client.Item) {
+func writeTodoItem(cmd *cobra.Command, text *strings.Builder, item *client.Item) {
 	fmt.Fprintf(text, "%s  %s\n", todoText(item.ID), todoText(item.Title))
 	fmt.Fprintf(text, "Kind: %s  Status: %s  Priority: %s  Revision: %d\n", todoText(item.Kind), todoText(item.Status),
 		todoPriorityName(item.Priority), item.Rev)
@@ -388,7 +411,7 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 		fmt.Fprintf(text, "Body: %s\n", todoText(item.Body))
 	}
 
-	writeTodoLeanDetails(text, &item.Lean)
+	writeTodoLeanDetails(cmd, text, &item.Lean)
 
 	// A claim's previous hold already carries the item's handoff.
 	if item.Previous == nil {
@@ -429,7 +452,28 @@ func writeTodoItem(text *strings.Builder, item *client.Item) {
 
 	if len(item.Decision) != 0 {
 		writeTodoChoices(text, item.Decision)
-		fmt.Fprintf(text, "Decision: %s\n", todoJSON(item.Decision))
+
+		var (
+			line  map[string]any
+			given struct {
+				Answer string `json:"answer"`
+				client.AnswerNotes
+			}
+		)
+
+		if sonic.Unmarshal(item.Decision, &line) != nil {
+			fmt.Fprintf(text, "Decision: %s\n", todoJSON(item.Decision))
+
+			return
+		}
+
+		// The notes are printed after it, cleaned.
+		delete(line, "notes")
+		fmt.Fprintf(text, "Decision: %s\n", todoJSON(line))
+
+		if sonic.Unmarshal(item.Decision, &given) == nil {
+			writeTodoAnswerNotes(cmd, text, given.Answer, &given.AnswerNotes)
+		}
 	}
 }
 

@@ -42,6 +42,7 @@ labels in use, and the work loop. hep keeps the position of the last brief it pr
 environment, workspace and credential in `$XDG_STATE_HOME/hep/todo` (default
 `~/.local/state/hep/todo`, private mode-0600 files), so the first brief tells no news. When there is
 more news than fits (`more` in `--json`), run it again. Briefs asked at the same time take turns.
+An answer that came with [notes on the plan](#notes-with-an-answer) shows those that fit the brief.
 
 `prime --hook` is for session-start hooks. It prints a smaller brief and shares the position with
 `prime`. It never prompts or signs in. When hepos Todo is not active, there is no usable sign-in or
@@ -214,6 +215,20 @@ default. `--lease-seconds N` on `claim` and `heartbeat` asks for a lease of that
 `hep todo done` takes `--outcome done` (the default) or `--outcome canceled`, and `--note TEXT` as
 the completion note.
 
+## Notes with an answer
+
+A person can answer a plan's gate with notes on passages of the plan. With an approval they are conditions
+on the plan's work. Every command that prints an answer prints them right after it: `show`, `claim`,
+`done --next` and `prime`, and `show GATE --full` after the decision. Each has its ID, the passage and its text.
+
+Notes that do not fit are left out whole. The text then says how many, that those of an approval are
+conditions, and which command reads them, such as `hep todo show TODO-9 --comments-after 13`: the comment
+that holds all of them comes first. A key needs `todo.read` for it. In `--json`, an answer has `plan`,
+`comment`, `notes` and `notes_left_out`, so the command is `show` of `plan` with `--comments-after` set to `comment` minus 1.
+
+`prime` keeps its text within 6,000 bytes, and `prime --hook` within 2,000, by leaving out notes only. The line
+that counts them and the rest of the brief stay, also when they take more.
+
 ## Comments and notes on a plan
 
 `show PLAN` prints every comment on the plan, also without `--full`: who wrote it (a person, or an
@@ -222,7 +237,8 @@ plan and the revision it is on, the passage, whether it is in place, the note it
 A note is out of place when its passage changed, is gone or cannot be told from another. Text from the
 server follows a `|` mark on each line. In `--json`, `comments` has them all, and `comments_revision` is the
 plan's revision that each note's `place` is in. The text says so when that is not the revision of the plan
-shown, because the plan changed between the two reads.
+shown, because the plan changed between the two reads. `--comments-after ID` prints only the comments after
+that one.
 
 `comment PLAN --notes FILE` puts notes on passages of the plan, with or without a comment of its own
 (`TEXT` or `--file`). The file is a JSON array of 1 to 20 notes:
