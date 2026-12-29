@@ -547,6 +547,8 @@ func arenaCallCommand(env *Env) *cobra.Command {
 			"  decide  trigger, decision, reason, to, summary\n" +
 			"  read    target, limit, before, after, around\n" +
 			"  react   msg, emoji, remove\n" +
+			"  edit    msg, content\n" +
+			"  delete  msg\n" +
 			"  tasks   target\n" +
 			"  create  target, title, after, priority\n" +
 			"  claim   target, number\n" +
@@ -651,6 +653,8 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 		"decide":    {op: "decide", renamed: map[string]string{"trigger": "messageId"}},
 		"read":      {op: "read", target: "channel"},
 		"react":     {op: "react", renamed: map[string]string{"msg": "messageId"}},
+		"edit":      {op: "edit", renamed: map[string]string{"msg": "messageId"}},
+		"delete":    {op: "delete", renamed: map[string]string{"msg": "messageId"}},
 		"tasks":     {op: "tasks", target: "channel"},
 		"create":    {op: "new-task", target: "target"},
 		"claim":     {op: "claim", target: "channel"},
