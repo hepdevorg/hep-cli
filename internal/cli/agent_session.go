@@ -103,12 +103,13 @@ func productStateDir(source config.Source, product string) (string, error) {
 	return filepath.Join(dir, "hep", product), err
 }
 
+// openSession is the record of a session in a directory of the product's.
 func openSession[Log any](
-	source config.Source, product string, profile gateway.Profile, session string,
+	source config.Source, product, records string, profile gateway.Profile, session string,
 ) (sessionFile[Log], error) {
 	dir, err := productStateDir(source, product)
 
-	return sessionFile[Log]{filepath.Join(dir, sessionsDir, profile.StoreName()+"-"+session+".json")}, err
+	return sessionFile[Log]{filepath.Join(dir, records, profile.StoreName()+"-"+session+".json")}, err
 }
 
 // read returns an empty log when the session has none.
@@ -156,7 +157,8 @@ func (f sessionFile[Log]) update(change func(log *Log)) error {
 }
 
 // forgetOldFiles removes the files unused for keepSessions from the named
-// directories of the product.
+// directories of the product. One with the name of a file in sessionsDir, which
+// is named first then, stays as long as that one.
 func forgetOldFiles(source config.Source, product string, now time.Time, names ...string) {
 	dir, err := productStateDir(source, product)
 	if err != nil {
@@ -170,6 +172,12 @@ func forgetOldFiles(source config.Source, product string, now time.Time, names .
 		}
 
 		for _, entry := range entries {
+			if name != sessionsDir {
+				if _, err := os.Lstat(filepath.Join(dir, sessionsDir, entry.Name())); err == nil {
+					continue
+				}
+			}
+
 			if info, err := entry.Info(); err == nil && info.Mode().IsRegular() &&
 				now.Sub(info.ModTime()) > keepSessions {
 				//nolint:errcheck,gosec // A file that stays costs only its space; the next submission tries again.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -106,7 +107,7 @@ func (p *listenerProbe) ends(t *testing.T, want exit.Code) {
 }
 
 // listenedHarness is a process with a session that `hep approvals answers
-// --wait` and a second product listen for.
+// --wait` and `hep todo feedback --wait` listen for.
 type listenedHarness struct {
 	approvals, todo *listenerProbe
 	// end ends the harness's process.
@@ -204,32 +205,67 @@ func listenToApprovals(
 	}()
 }
 
-// listenToTodo is a second product with a record of its own.
+// listenToTodo runs `hep todo feedback --wait` on a session that published a
+// plan.
 func listenToTodo(t *testing.T, p *listenerProbe, source config.Source, profile gateway.Profile, process int) {
 	t.Helper()
 
-	type planLog struct {
-		Told toldAnswers `json:"told,omitempty"`
-	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.asks.Add(1)
 
-	file, err := openSession[planLog](source, "todo", profile, listenedSession)
-	if err != nil {
+		body := `{"events":[],"cursor":1}`
+		comment := `{"id":12,"body":"Hello?","actor":"user:1","actor_name":"Ana","author":"person"}`
+
+		if !p.answered.Load() {
+			comment = ""
+		}
+
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/comments"):
+			body = `{"comments":[` + comment + `],"revision":1}`
+		case strings.HasSuffix(r.URL.Path, "/answers"):
+			body = `{"answers":[]}`
+		case strings.HasPrefix(r.URL.Path, "/v1/items/"):
+			body = `{"id":"TODO-9","title":"Plan","kind":"plan","rev":1}`
+		case p.answered.Load() && r.URL.Query().Get("cursor") != "2":
+			body = `{"events":[{"seq":2,"item":"TODO-9","type":"commented"}],"cursor":2}`
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(api.Close)
+
+	profile.TodoAPI = api.URL
+	auth := todoAuth{holder: source["HEP_APPROVALS_API_KEY"]}
+	record := filepath.Join(filepath.Dir(p.claim), "qa.hep.dev-"+listenedSession+".json")
+
+	if err := credentials.WritePrivateFile(
+		record,
+		[]byte(
+			`{"plans":[{"at":"2026-12-26T11:59:00Z","id":"TODO-9","workspace":"`+auth.workspace()+`"}]}`,
+		),
+	); err != nil {
 		t.Fatal(err)
 	}
 
-	l := newListener(file.path, profile, process, p.now)
-	l.sleep = p.sleep
+	source = maps.Clone(source)
+	source["HEP_TODO_API_KEY"] = auth.holder
+
+	env := &Env{
+		Stdout: io.Discard, Stderr: io.Discard, Source: source, AccountHome: source["HOME"],
+		Terminal: func(any) bool { return false },
+		Gateway:  &GatewayHooks{Profile: func(string) (gateway.Profile, error) { return profile, nil }},
+		Todo:     &TodoHooks{HTTP: api.Client(), Now: p.now, Sleep: p.sleep},
+	}
 	ctx := t.Context()
 
 	go func() {
-		p.done <- exit.CodeOf(l.listen(ctx, func(context.Context) (asked, error) {
-			p.asks.Add(1)
-
-			if !p.answered.Load() {
-				return asked{pause: time.Minute}, nil
-			}
-
-			return asked{told: true}, file.update(func(log *planLog) { log.Told.add(listenedAnswer, process) })
+		p.done <- exit.Code(Execute(ctx, env, []string{
+			"todo", "feedback", "--wait", "--session", listenedSession, "--while", strconv.Itoa(process), "--env", "qa",
 		}))
 	}()
 }

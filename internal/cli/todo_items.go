@@ -23,6 +23,9 @@ func (t todoCommands) show() *cobra.Command {
 	var (
 		body, full bool
 		after      int64
+		plan       string // the plan shown
+		shown      []client.Comment
+		answers    []client.Answer
 		cmd        *cobra.Command
 	)
 
@@ -49,6 +52,7 @@ func (t todoCommands) show() *cobra.Command {
 
 				comments, err := todoComments(ctx, c, args[0], after,
 					client.Comments{Comments: []client.Comment{}, Next: after})
+				plan, shown, answers = item.ID, comments.Comments, item.Answers
 
 				return todoPlan{Lean: item, Comments: comments.Comments, CommentsRevision: comments.Revision}, err
 			}
@@ -65,6 +69,7 @@ func (t todoCommands) show() *cobra.Command {
 				}
 
 				item.Comments, item.CommentsNext = comments.Comments, 0
+				plan, shown, answers = item.ID, comments.Comments, item.Answers
 
 				return todoFullPlan{Item: item, CommentsRevision: comments.Revision}, err
 			}
@@ -90,6 +95,12 @@ func (t todoCommands) show() *cobra.Command {
 	cmd.Flags().BoolVar(&body, "body", false, "Include the body")
 	cmd.Flags().BoolVar(&full, "full", false, "Include status, revision, links, comments and history")
 	cmd.Flags().Int64Var(&after, "comments-after", 0, "Of a plan's comments, only those after this comment ID")
+	// Cobra runs it once the comments are printed.
+	cmd.PostRun = func(cmd *cobra.Command, _ []string) {
+		if after == 0 && plan != "" {
+			t.showed(cmd, shown, answers)
+		}
+	}
 	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
 		if after < 0 {
 			return exit.New(exit.Usage, "--comments-after must be nonnegative")
@@ -170,11 +181,13 @@ func (t todoCommands) create() *cobra.Command {
 	var (
 		items                            []client.NewItem
 		bodyFile, acceptanceFile, status string
+		cmd                              *cobra.Command
 	)
 
-	cmd := t.operation("create FILE", "Create a batch of items and their links atomically", 1, 1,
+	cmd = t.operation("create FILE", "Create a batch of items and their links atomically", 1, 1,
 		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
 			created, err := c.Create(ctx, items)
+			t.created(cmd, items, created.IDs)
 
 			return todoCreated(created), err
 		})
@@ -252,11 +265,17 @@ func (t todoCommands) update() *cobra.Command {
 		bodyFile, acceptanceFile string
 
 		handoff todoHandoff
+		cmd     *cobra.Command
 	)
 
-	cmd := t.operation("update ID", "Update task fields (optionally require a matching revision)", 1, 1,
+	cmd = t.operation("update ID", "Update task fields (optionally require a matching revision)", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
-			return c.UpdateGated(ctx, args[0], patch)
+			updated, err := c.UpdateGated(ctx, args[0], patch)
+			if err == nil && updated.Item != nil && updated.Item.Kind == client.KindPlan {
+				t.published(cmd, updated.Item.ID)
+			}
+
+			return updated, err
 		})
 	flags := cmd.Flags()
 	flags.Int64Var(&rev, "if-rev", 0, "Only update the item at this revision")
@@ -421,9 +440,10 @@ func (t todoCommands) comment() *cobra.Command {
 	var (
 		text, file, notesFile string
 		notes                 []client.NewPlanNote
+		cmd                   *cobra.Command
 	)
 
-	cmd := t.operation(use, "Post a comment on an item, with notes when it is a plan", 1, 2,
+	cmd = t.operation(use, "Post a comment on an item, with notes when it is a plan", 1, 2,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
 			if len(notes) != 0 {
 				if err := todoTakesNotes(ctx, c, args[0]); err != nil {
@@ -431,9 +451,10 @@ func (t todoCommands) comment() *cobra.Command {
 				}
 			}
 
-			id, err := c.Comment(ctx, args[0], client.NewComment{
-				Body: text, Harness: todoHarness(t.env.Source), Notes: notes,
-			})
+			comment := client.NewComment{Body: text, Harness: todoHarness(t.env.Source), Notes: notes}
+			wrote := t.writing(cmd, args[0], comment)
+			id, err := c.Comment(ctx, args[0], comment)
+			wrote(id, err)
 
 			return todoCommented{ID: id}, err
 		})
@@ -471,11 +492,23 @@ func (t todoCommands) comment() *cobra.Command {
 }
 
 func (t todoCommands) ask() *cobra.Command {
-	var ask client.Ask
+	var (
+		ask client.Ask
+		cmd *cobra.Command
+	)
 
-	cmd := t.operation("ask FILE", "Ask a person to decide; return decision IDs and the inbox link", 1, 1,
+	cmd = t.operation("ask FILE", "Ask a person to decide; return decision IDs and the inbox link", 1, 1,
 		func(ctx context.Context, c *client.Client, _ []string) (any, error) {
-			return c.Ask(ctx, ask)
+			asked, err := c.Ask(ctx, ask)
+			if err == nil {
+				for i := range ask.Decisions {
+					if gate := ask.Decisions[i].Approves; gate != nil {
+						t.published(cmd, todoPlanID(gate.Plan))
+					}
+				}
+			}
+
+			return asked, err
 		})
 	cmd.Long = "Ask from a JSON object containing a decision set. Use - to read it from stdin."
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {

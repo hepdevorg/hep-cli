@@ -34,7 +34,7 @@ func todoCommand(env *Env) *cobra.Command {
 	}
 	group.PersistentFlags().StringVar(&envName, "env", gateway.DefaultEnv, "hepos environment (prod or qa)")
 
-	commands := todoCommands{env: env, envName: &envName}
+	commands := todoCommands{env: env, envName: &envName, auth: &todoAuth{}}
 	group.AddCommand(
 		commands.prime(),
 		commands.ready(),
@@ -49,6 +49,7 @@ func todoCommand(env *Env) *cobra.Command {
 		commands.link(),
 		commands.comment(),
 		commands.reply(),
+		commands.feedback(),
 		commands.ask(),
 		commands.wait(),
 		commands.search(),
@@ -61,6 +62,7 @@ func todoCommand(env *Env) *cobra.Command {
 type todoCommands struct {
 	env     *Env
 	envName *string
+	auth    *todoAuth // of an operation, once it signed in
 }
 
 // operation keeps argument validation, authentication, error mapping and output in one place.
@@ -83,6 +85,8 @@ func (t todoCommands) operation(
 			if err != nil {
 				return err
 			}
+
+			*t.auth = auth
 
 			out, err := call(cmd.Context(), c, args)
 			if err != nil {
@@ -243,11 +247,13 @@ func (t todoCommands) done() *cobra.Command {
 		evidence string
 		prs      []string
 		handoff  todoHandoff
+		cmd      *cobra.Command
 	)
 
-	cmd := t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
+	cmd = t.operation("done ID", "Complete a claim and optionally file discovered work and claim again", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
 			result, err := c.Complete(ctx, args[0], complete)
+			t.created(cmd, complete.Discovered, result.Discovered)
 
 			return todoCompletion{Completion: result, canceled: complete.Outcome == "canceled"}, err
 		})
@@ -312,11 +318,13 @@ func (t todoCommands) release() *cobra.Command {
 		discovered string
 		prs        []string
 		handoff    todoHandoff
+		cmd        *cobra.Command
 	)
 
-	cmd := t.operation("release ID", "Give a claimed task back to the queue", 1, 1,
+	cmd = t.operation("release ID", "Give a claimed task back to the queue", 1, 1,
 		func(ctx context.Context, c *client.Client, args []string) (any, error) {
 			released, err := c.Release(ctx, args[0], release)
+			t.created(cmd, release.Discovered, released.Discovered)
 
 			return todoReleased{ID: args[0], Discovered: released.Discovered}, err
 		})

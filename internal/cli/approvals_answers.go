@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,12 +24,6 @@ import (
 // time: an answer counts from when its transaction began, not ended.
 const answersOverlap = 2 * time.Minute
 
-type answersFlags struct {
-	session string
-	wait    bool
-	while   int
-}
-
 // answerView is an answer as `hep approvals answers` prints it: Images are
 // the files its screenshots were saved to.
 type answerView struct {
@@ -40,7 +33,7 @@ type answerView struct {
 }
 
 func approvalsAnswersCommand(env *Env, envName *string) *cobra.Command {
-	var flags answersFlags
+	var flags listenFlags
 
 	command := &cobra.Command{
 		Use:   "answers [ID...]",
@@ -70,34 +63,16 @@ func approvalsAnswersCommand(env *Env, envName *string) *cobra.Command {
 		},
 	}
 
-	command.Flags().BoolVar(&flags.wait, "wait", false, "Wait until there is an answer to tell the session of")
-	command.Flags().StringVar(&flags.session, "session", "",
-		"The agent session's ID (default: the one this command runs in)")
-	command.Flags().IntVar(&flags.while, "while", 0, "With --wait: stop when the process with this ID ends")
+	flags.add(command.Flags(), "Wait until there is an answer to tell the session of")
 
 	return command
 }
 
-func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags answersFlags) error {
-	if flags.while < 0 || flags.while != 0 && !flags.wait {
-		return exit.New(exit.Usage, "--while is a process ID, with --wait")
-	}
-
-	if flags.session != "" && !sessionID.MatchString(flags.session) {
-		return exit.New(exit.Usage, "--session is an agent session's ID")
-	}
-
-	session := flags.session
-	if sessions := agentSessions(env.Source); session == "" && len(sessions) != 0 {
-		session = sessions[0]
-	}
-
-	if session == "" && (flags.wait || len(args) == 0) {
-		return exit.New(exit.Usage, "hep runs in no agent session it knows; name the proposals whose answers to show")
-	}
-
-	if flags.wait && len(args) != 0 {
-		return exit.New(exit.Usage, "--wait listens for everything the session proposed; name no proposals")
+func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags listenFlags) error {
+	session, err := flags.of(env.Source, len(args) != 0, "name the proposals whose answers to show",
+		"--wait listens for everything the session proposed; name no proposals")
+	if err != nil {
+		return err
 	}
 
 	profile, err := lookupProfile(env, cmd, envName)
@@ -108,7 +83,7 @@ func answers(env *Env, cmd *cobra.Command, envName string, args []string, flags 
 	var file sessionFile[sessionLog]
 
 	if session != "" {
-		if file, err = openSession[sessionLog](env.Source, approvalsState, profile, session); err != nil {
+		if file, err = openSession[sessionLog](env.Source, approvalsState, sessionsDir, profile, session); err != nil {
 			return err
 		}
 	}
@@ -424,19 +399,6 @@ func waitForAnswers(
 	})
 }
 
-// listenPause is the pause between two reads: people mostly answer soon
-// after a proposal, and an old one can wait a minute.
-func listenPause(age time.Duration) time.Duration {
-	switch {
-	case age < 10*time.Minute:
-		return 5 * time.Second
-	case age < time.Hour:
-		return 15 * time.Second
-	default:
-		return time.Minute
-	}
-}
-
 // tell prints the note that starts the session again. It names who answered
 // which proposal, and leaves what they wrote to `hep approvals answers`,
 // which the agent reads as an answer of a command it ran.
@@ -467,13 +429,7 @@ func tell(
 		return err
 	}
 
-	if jsonOutput(cmd) {
-		return printJSON(cmd, map[string]any{"note": strings.Join(lines, "\n")})
-	}
-
-	_, err := fmt.Fprintln(cmd.OutOrStdout(), strings.Join(lines, "\n"))
-
-	return err
+	return printNote(cmd, lines)
 }
 
 // envFlag is what a command hep suggests needs to reach the same environment.

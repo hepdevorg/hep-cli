@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -34,7 +36,7 @@ type TodoHooks struct {
 	APIURL string
 	HTTP   *http.Client
 	Now    func() time.Time
-	// Sleep replaces the wait before retrying a 503.
+	// Sleep replaces the wait before retrying a 503, and a listener's pauses.
 	Sleep func(context.Context, time.Duration) error
 	// HookTimeout and HookLimit replace the bounds of `prime --hook` on its
 	// brief and on the whole command when set.
@@ -55,6 +57,14 @@ type todoAuth struct {
 	keys string
 	// key: the command sends a scoped workspace key, not a sign-in's token.
 	key bool
+}
+
+// workspace stands for the workspace and who asks in local state, which cannot
+// hold holder itself.
+func (a *todoAuth) workspace() string {
+	holder := sha256.Sum256([]byte(a.holder))
+
+	return hex.EncodeToString(holder[:8])
 }
 
 func todoProfile(env *Env, cmd *cobra.Command, envName string) (gateway.Profile, error) {
