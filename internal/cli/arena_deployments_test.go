@@ -52,9 +52,10 @@ func TestArenaDeploymentThatWaitsNamesTheOtherOne(t *testing.T) {
 	}
 
 	f.run(exit.Usage, append(start, "--waiting-for", "Checkout", "--step", "Building")...)
+	f.run(exit.Usage, append(start, "--waiting-for", " ")...)
 
 	if len(f.calls) != 1 {
-		t.Fatalf("Arena was asked for a card that waits and runs: %q", f.calls)
+		t.Fatalf("Arena was asked for a card that waits for nothing, or waits and runs: %q", f.calls)
 	}
 }
 

@@ -85,7 +85,7 @@ When another deployment has to end first, start with `--waiting-for "Checkout"` 
 that it waits for Checkout, and the first `update --step` starts it.
 
 The card links to `--url` once the deployment is live. Only the person who started a deployment can change its card. If
-nobody says how it ended, the card keeps saying that it is running.
+nobody says how it ended, the card keeps saying that it is running, or that it waits.
 
 ## Let an app post to a room
 

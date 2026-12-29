@@ -27,7 +27,12 @@ func arenaDeploymentCommand(env *Env) *cobra.Command {
 			"the deployment waits, until the first `update --step`.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if waitingFor = strings.TrimSpace(waitingFor); waitingFor != "" {
+			if cmd.Flags().Changed("waiting-for") {
+				waitingFor = strings.TrimSpace(waitingFor)
+				if waitingFor == "" {
+					return exit.New(exit.Usage, "--waiting-for takes the name of the other deployment")
+				}
+
 				if deployment.Step != "" {
 					return exit.New(
 						exit.Usage,
@@ -57,8 +62,8 @@ func arenaDeploymentCommand(env *Env) *cobra.Command {
 		Use:   "update ID [--step TEXT] [--state STATE]",
 		Short: "Change the card of a deployment you started",
 		Long: "Add a step to a deployment's card, or say how the deployment ended. A new step means that the one before " +
-			"it is done. With --state failed, --step says what failed. With --state rolled-back, it says what runs now. " +
-			"A deployment that ended can only still be rolled back.",
+			"it is done, and starts a deployment that waits. With --state failed, --step says what failed. With " +
+			"--state rolled-back, it says what runs now. A deployment that ended can only still be rolled back.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
 				return exit.New(exit.Usage, cmd.CommandPath()+" takes the ID that `start` printed")
