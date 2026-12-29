@@ -22,6 +22,7 @@ import (
 func (t todoCommands) show() *cobra.Command {
 	var (
 		body, full bool
+		after      int64
 		cmd        *cobra.Command
 	)
 
@@ -38,11 +39,16 @@ func (t todoCommands) show() *cobra.Command {
 				}
 
 				item, err := read(ctx, args[0])
-				if err != nil || item.Kind != client.KindPlan {
-					return item, err
+				if err != nil {
+					return nil, err
 				}
 
-				comments, err := todoComments(ctx, c, args[0], client.Comments{Comments: []client.Comment{}})
+				if item.Kind != client.KindPlan {
+					return item, todoCommentsAfterValid(after)
+				}
+
+				comments, err := todoComments(ctx, c, args[0], after,
+					client.Comments{Comments: []client.Comment{}, Next: after})
 
 				return todoPlan{Lean: item, Comments: comments.Comments, CommentsRevision: comments.Revision}, err
 			}
@@ -50,8 +56,12 @@ func (t todoCommands) show() *cobra.Command {
 			item, err := c.ShowFull(ctx, args[0])
 			if err == nil && item.Kind == client.KindPlan {
 				comments := client.Comments{Comments: item.Comments, Next: item.CommentsNext, Revision: item.Rev}
+				if after != 0 {
+					comments = client.Comments{Comments: []client.Comment{}, Next: after}
+				}
+
 				if comments.Next != 0 {
-					comments, err = todoComments(ctx, c, args[0], comments)
+					comments, err = todoComments(ctx, c, args[0], after, comments)
 				}
 
 				item.Comments, item.CommentsNext = comments.Comments, 0
@@ -59,7 +69,11 @@ func (t todoCommands) show() *cobra.Command {
 				return todoFullPlan{Item: item, CommentsRevision: comments.Revision}, err
 			}
 
-			if err != nil || item.Kind != client.KindDecision {
+			if err != nil {
+				return nil, err
+			}
+
+			if err = todoCommentsAfterValid(after); err != nil || item.Kind != client.KindDecision {
 				return item, err
 			}
 
@@ -75,8 +89,25 @@ func (t todoCommands) show() *cobra.Command {
 	)
 	cmd.Flags().BoolVar(&body, "body", false, "Include the body")
 	cmd.Flags().BoolVar(&full, "full", false, "Include status, revision, links, comments and history")
+	cmd.Flags().Int64Var(&after, "comments-after", 0, "Of a plan's comments, only those after this comment ID")
+	cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+		if after < 0 {
+			return exit.New(exit.Usage, "--comments-after must be nonnegative")
+		}
+
+		return nil
+	}
 
 	return cmd
+}
+
+// todoCommentsAfterValid refuses --comments-after on an item that is no plan, whose comments show does not page.
+func todoCommentsAfterValid(after int64) error {
+	if after == 0 {
+		return nil
+	}
+
+	return &apiFailure{code: exit.Usage, message: "--comments-after is only for a plan"}
 }
 
 func (t todoCommands) list() *cobra.Command {
