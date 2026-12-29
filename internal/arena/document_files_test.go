@@ -80,6 +80,7 @@ func TestADocumentBringsWhatItShows(t *testing.T) {
 			"[![Parts](img/gr%C3%B6%C3%9Fe-light.svg)](./parts.html)",
 			"![Again](./img/größe-light.svg) ![Alone](one.png)",
 			"![Elsewhere](https://example.com/x.png) [Site](missing.html) [Code](main.go) [Root](/etc/a.html)",
+			"See [the guide](../guide.html)",
 			"```md\n![Example](example.svg)\n```",
 		}, "\n\n"),
 		"img/größe-light.svg": "light", "img/größe-dark.svg": "dark", "parts.html": "page", "one.png": "one",
@@ -152,9 +153,11 @@ func TestADocumentIsSavedWithItsFiles(t *testing.T) {
 
 	r := join(t, map[string]answer{
 		"/agent-api/documents/d1": {
-			http.StatusOK, `{"document":{"title":"Parts"},"markdown":"![x](img/a.svg)","files":["img/a.svg"]}`,
+			http.StatusOK,
+			`{"document":{"title":"Parts","version":3},"markdown":"![x](img/a.svg)","files":["img/a.svg"]}`,
 		},
-		"/agent-api/documents/d1/file": {http.StatusOK, "<svg/>"},
+		"/agent-api/documents/d1/file?name=img%2Fa.svg&version=3": {http.StatusOK, "<svg/>"},
+		"/agent-api/documents/d1/file":                            {http.StatusOK, "of a later version"},
 		"/agent-api/documents/d2": {
 			http.StatusOK, `{"document":{"title":"Bad"},"markdown":"x","files":["../../a.svg"]}`,
 		},

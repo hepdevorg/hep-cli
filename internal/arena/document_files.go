@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bytedance/sonic"
@@ -101,7 +102,10 @@ func addressesIn(markdown []byte) (pictures, pages []string) {
 			}
 		case *ast.Link:
 			name := localName(node.Destination)
-			if ext := strings.ToLower(path.Ext(name)); ext == ".html" || ext == ".htm" {
+
+			// A link may lead out of the folder, and stays a link then.
+			ext := strings.ToLower(path.Ext(name))
+			if (ext == ".html" || ext == ".htm") && filepath.IsLocal(filepath.FromSlash(name)) {
 				pages = append(pages, name)
 			}
 		}
@@ -156,6 +160,10 @@ func readFile(root *os.Root, name string) ([]byte, error) {
 	case ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".html", ".htm":
 	default:
 		return nil, errNotPicture
+	}
+
+	if !filepath.IsLocal(filepath.FromSlash(name)) {
+		return nil, errors.New("it is outside the document's folder")
 	}
 
 	info, err := root.Lstat(filepath.FromSlash(name))
@@ -222,7 +230,9 @@ func (b *Bridge) publishWith(ctx context.Context, document []byte, files []docum
 
 // saveWithFiles saves a document in a folder of its own, with its files where
 // the text expects them.
-func (b *Bridge) saveWithFiles(ctx context.Context, id, title, markdown string, names []string) (string, error) {
+func (b *Bridge) saveWithFiles(
+	ctx context.Context, id string, version int, title, markdown string, names []string,
+) (string, error) {
 	folder, err := os.MkdirTemp(b.files, "*-"+safeName(title))
 	if err != nil {
 		return "", fmt.Errorf("save the document: %w", err)
@@ -235,7 +245,8 @@ func (b *Bridge) saveWithFiles(ctx context.Context, id, title, markdown string, 
 	defer root.Close() //nolint:errcheck // Each file is closed by itself.
 
 	for _, name := range names {
-		asked, err := sonic.ConfigStd.Marshal(map[string]string{"name": name})
+		// Someone can publish a new version meanwhile, with other files.
+		asked, err := sonic.ConfigStd.Marshal(map[string]string{"name": name, "version": strconv.Itoa(version)})
 		if err != nil {
 			return "", fmt.Errorf("encode the file's name: %w", err)
 		}

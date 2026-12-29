@@ -144,7 +144,9 @@ func (b *Bridge) document(ctx context.Context, args json.RawMessage) (json.RawMe
 
 	var path string
 	if len(found.Files) > 0 {
-		path, err = b.saveWithFiles(ctx, asked.ID, found.Document.Title, *found.Markdown, found.Files)
+		path, err = b.saveWithFiles(
+			ctx, asked.ID, found.Document.Version, found.Document.Title, *found.Markdown, found.Files,
+		)
 	} else {
 		path, err = save(b.files, found.Document.Title+".md", []byte(*found.Markdown))
 	}
