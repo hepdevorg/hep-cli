@@ -512,10 +512,16 @@ func (c *Client) Wait(ctx context.Context, cursor int64, items []string, timeout
 	return out, c.do(ctx, http.MethodGet, "/v1/wait", q, nil, &out)
 }
 
-// Events is GET /v1/events: one page of history after cursor.
-func (c *Client) Events(ctx context.Context, cursor int64) (Waited, error) {
+// Events is GET /v1/events: one page of history after cursor, of items (at
+// most 100) and what blocks them when given. A changed answer is only among its
+// own decision's events. Unlike Wait it records no presence.
+func (c *Client) Events(ctx context.Context, cursor int64, items []string) (Waited, error) {
+	q := url.Values{"cursor": {strconv.FormatInt(cursor, 10)}}
+	if len(items) != 0 {
+		q.Set("items", strings.Join(items, ","))
+	}
+
 	var out Waited
 
-	return out, c.do(ctx, http.MethodGet, "/v1/events", url.Values{"cursor": {strconv.FormatInt(cursor, 10)}}, nil,
-		&out)
+	return out, c.do(ctx, http.MethodGet, "/v1/events", q, nil, &out)
 }

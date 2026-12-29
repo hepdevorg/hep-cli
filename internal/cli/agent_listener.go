@@ -3,13 +3,18 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
+	"github.com/hepdevorg/hep-cli/internal/config"
 	"github.com/hepdevorg/hep-cli/internal/credentials"
 	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
@@ -22,7 +27,52 @@ const (
 	// The pauses after a failed read, doubling from the first to the last.
 	firstRetry = 30 * time.Second
 	lastRetry  = 5 * time.Minute
+	// listenFor is how long after the session last submitted something people
+	// are listened to about it.
+	listenFor = 14 * 24 * time.Hour
 )
+
+// listenFlags are the flags of a command that shows what people said to an
+// agent session, or waits for it.
+type listenFlags struct {
+	session string
+	wait    bool
+	while   int
+}
+
+func (f *listenFlags) add(flags *pflag.FlagSet, wait string) {
+	flags.BoolVar(&f.wait, "wait", false, wait)
+	flags.StringVar(&f.session, "session", "", "The agent session's ID (default: the one this command runs in)")
+	flags.IntVar(&f.while, "while", 0, "With --wait: stop when the process with this ID ends")
+}
+
+// of answers the session the command is about, "" when hep runs in none and
+// the command names what to show instead. noSession and noNames say what to do
+// about a command that needs a session, or that takes no names.
+func (f *listenFlags) of(source config.Source, named bool, noSession, noNames string) (string, error) {
+	if f.while < 0 || f.while != 0 && !f.wait {
+		return "", exit.New(exit.Usage, "--while is a process ID, with --wait")
+	}
+
+	if f.session != "" && !sessionID.MatchString(f.session) {
+		return "", exit.New(exit.Usage, "--session is an agent session's ID")
+	}
+
+	session := f.session
+	if sessions := agentSessions(source); session == "" && len(sessions) != 0 {
+		session = sessions[0]
+	}
+
+	if session == "" && (f.wait || !named) {
+		return "", exit.New(exit.Usage, "hep runs in no agent session it knows; "+noSession)
+	}
+
+	if f.wait && named {
+		return "", exit.New(exit.Usage, noNames)
+	}
+
+	return session, nil
+}
 
 // listener waits for one product's answers to one session, for as long as its
 // harness runs and still shows that session. Each product has its own.
@@ -138,4 +188,29 @@ func (l *listener) pause(ctx context.Context, pause time.Duration) error {
 			return err
 		}
 	}
+}
+
+// listenPause is the pause between two reads: people mostly answer soon
+// after a proposal, and an old one can wait a minute.
+func listenPause(age time.Duration) time.Duration {
+	switch {
+	case age < 10*time.Minute:
+		return 5 * time.Second
+	case age < time.Hour:
+		return 15 * time.Second
+	default:
+		return time.Minute
+	}
+}
+
+// printNote prints what a listener has to tell its session.
+func printNote(cmd *cobra.Command, lines []string) error {
+	note := strings.Join(lines, "\n")
+	if jsonOutput(cmd) {
+		return printJSON(cmd, map[string]any{"note": note})
+	}
+
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), note)
+
+	return err
 }

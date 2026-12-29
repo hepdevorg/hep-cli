@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -41,6 +40,11 @@ const (
 type todoBrief struct {
 	client.Brief
 
+	// Unread are the plans of the session with comments it hasn't read.
+	Unread []string `json:"unread_plans,omitempty"`
+
+	client *client.Client
+	auth   todoAuth
 	since  *int64 // the cursor it was asked with
 	path   string // where its cursor is kept; "" when this brief does not hold it
 	unlock func()
@@ -51,6 +55,7 @@ type todoBrief struct {
 func (b *todoBrief) close() {
 	if b != nil && b.unlock != nil {
 		b.unlock()
+		b.unlock = nil
 	}
 }
 
@@ -67,7 +72,8 @@ func (t todoCommands) prime() *cobra.Command {
 		Short: "Print where you stand: your claims, news since the last brief, and ready work",
 		Long: "Print where you stand: your claims, what changed since the last brief (claims you lost, answers to " +
 			"your decisions), ready work and the work loop. hep remembers the last brief printed per environment, " +
-			"workspace and credential; the first one tells no news.",
+			"workspace and credential; the first one tells no news. In an agent session that published plans, it also " +
+			"names those with comments the session has not read; `hep todo feedback` reads them.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if hook {
@@ -82,7 +88,7 @@ func (t todoCommands) prime() *cobra.Command {
 			}
 			defer brief.close()
 
-			return t.printBrief(cmd, brief)
+			return t.printBrief(cmd, brief, false)
 		},
 	}
 	cmd.Flags().BoolVar(&hook, "hook", false,
@@ -104,7 +110,7 @@ func (t todoCommands) brief(cmd *cobra.Command, hook bool) (*todoBrief, error) {
 		return nil, err
 	}
 
-	brief := &todoBrief{env: auth.profile.Name, limit: todoBriefBytes}
+	brief := &todoBrief{client: c, auth: auth, env: auth.profile.Name, limit: todoBriefBytes}
 	if hook {
 		brief.limit = todoHookBytes
 	}
@@ -151,10 +157,26 @@ func (b *todoBrief) hold(path string, hook bool) error {
 }
 
 // printBrief prints brief and only then keeps its cursor, so news that was
-// not written is told again.
-func (t todoCommands) printBrief(cmd *cobra.Command, brief *todoBrief) error {
-	if err := printTodo(cmd, *brief); err != nil {
-		return err
+// not written is told again. The plans with unread comments take another read,
+// so they come after the brief: that read can neither delay it nor lose it. A
+// hook leaves them out of JSON, which cannot be continued, and past its bytes.
+func (t todoCommands) printBrief(cmd *cobra.Command, brief *todoBrief, hook bool) error {
+	var text strings.Builder
+
+	if jsonOutput(cmd) {
+		if !hook {
+			brief.Unread = t.primeUnread(cmd, brief, hook)
+		}
+
+		if err := printJSON(cmd, brief); err != nil {
+			return err
+		}
+	} else {
+		writeTodoBrief(cmd, &text, brief)
+
+		if _, err := fmt.Fprint(cmd.OutOrStdout(), text.String()); err != nil {
+			return err
+		}
 	}
 
 	if err := brief.keepCursor(); err != nil {
@@ -162,7 +184,50 @@ func (t todoCommands) printBrief(cmd *cobra.Command, brief *todoBrief) error {
 			err.Error())
 	}
 
-	return nil
+	if jsonOutput(cmd) {
+		return nil
+	}
+
+	// Other briefs need not wait for the rest.
+	brief.close()
+
+	unread := t.primeUnread(cmd, brief, hook)
+	if len(unread) == 0 {
+		return nil
+	}
+
+	line := "Comments this session has not read, on its plans: " + todoText(strings.Join(unread, ", ")) +
+		". Read them with: " + commandHint(cmd, "hep todo feedback") + "\n"
+	if hook && text.Len()+len(line) > brief.limit {
+		return nil
+	}
+
+	_, err := fmt.Fprint(cmd.OutOrStdout(), line)
+
+	return err
+}
+
+// primeUnread is unreadPlans within the time of a hook's brief. A brief is
+// worth having without it, so a failure is a warning, which a hook keeps to
+// itself.
+func (t todoCommands) primeUnread(cmd *cobra.Command, brief *todoBrief, hook bool) []string {
+	ctx, cancel := context.WithTimeout(cmd.Context(), t.hookTimeout())
+	defer cancel()
+
+	unread, err := t.unreadPlans(ctx, cmd, brief.client, brief.auth)
+	if err != nil && !hook {
+		t.env.warnOnce(cmd.ErrOrStderr())("could not read whether your plans have new comments: " + err.Error())
+	}
+
+	return unread
+}
+
+func (t todoCommands) hookTimeout() time.Duration {
+	if hooks := t.env.Todo; hooks != nil {
+		return cmp.Or(hooks.HookTimeout, todoHookTimeout)
+	}
+
+	return todoHookTimeout
 }
 
 // primeHook prints the hook's brief, or nothing: a session starts the same
@@ -170,16 +235,15 @@ func (t todoCommands) printBrief(cmd *cobra.Command, brief *todoBrief) error {
 // the output take no context, so what may block on them runs apart, and is
 // left behind when the time is up.
 func (t todoCommands) primeHook(cmd *cobra.Command) {
-	timeout, limit := todoHookTimeout, todoHookLimit
-
+	limit := todoHookLimit
 	if hooks := t.env.Todo; hooks != nil {
-		timeout, limit = cmp.Or(hooks.HookTimeout, timeout), cmp.Or(hooks.HookLimit, limit)
+		limit = cmp.Or(hooks.HookLimit, limit)
 	}
 
 	end := time.NewTimer(limit)
 	defer end.Stop()
 
-	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	ctx, cancel := context.WithTimeout(cmd.Context(), t.hookTimeout())
 	defer cancel()
 
 	// What the command has to say, such as an overridden origin, goes with a
@@ -221,7 +285,7 @@ func (t todoCommands) primeHook(cmd *cobra.Command) {
 			defer close(printed)
 			defer brief.close()
 
-			if t.printBrief(cmd, brief) == nil {
+			if t.printBrief(cmd, brief, true) == nil {
 				fmt.Fprint(stderr, notices.String())
 			}
 		}()
@@ -258,10 +322,8 @@ func todoCursorPath(env *Env, auth todoAuth) (string, error) {
 		return "", err
 	}
 
-	holder := sha256.Sum256([]byte(auth.holder))
-
 	return filepath.Join(dir, "hep", "todo",
-		"brief-"+auth.profile.StoreName()+"-"+hex.EncodeToString(holder[:8])+".json"), nil
+		"brief-"+auth.profile.StoreName()+"-"+auth.workspace()+".json"), nil
 }
 
 // readTodoCursor is the cursor stored at path; nil when there is none.

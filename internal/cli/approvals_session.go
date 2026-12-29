@@ -13,9 +13,6 @@ const (
 	// imagesDir the one in it for people's screenshots.
 	approvalsState = "approvals"
 	imagesDir      = "images"
-	// listenFor is how long after its last submission a proposal's answers
-	// are listened for.
-	listenFor = 14 * 24 * time.Hour
 	// maxRead bounds the answers a session remembers it read.
 	maxRead = 500
 )
@@ -84,7 +81,7 @@ func (l *sessionLog) unread(answer *hepa.Answer) bool {
 // warning.
 func (r *approvalsRun) remember(id, revision string) {
 	for _, session := range agentSessions(r.env.Source) {
-		file, err := openSession[sessionLog](r.env.Source, approvalsState, r.profile, session)
+		file, err := openSession[sessionLog](r.env.Source, approvalsState, sessionsDir, r.profile, session)
 		if err == nil {
 			err = file.update(func(log *sessionLog) {
 				at := slices.IndexFunc(log.Proposals, func(p sessionProposal) bool { return p.ID == id })
@@ -130,7 +127,7 @@ func (r *approvalsRun) heard(id, revision string, decisions []hepa.Decision) {
 	}
 
 	for _, session := range agentSessions(r.env.Source) {
-		file, err := openSession[sessionLog](r.env.Source, approvalsState, r.profile, session)
+		file, err := openSession[sessionLog](r.env.Source, approvalsState, sessionsDir, r.profile, session)
 		if err != nil {
 			return
 		}

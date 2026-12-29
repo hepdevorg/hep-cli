@@ -74,8 +74,6 @@ func printTodo(cmd *cobra.Command, result any) error {
 		if value.Next != 0 {
 			fmt.Fprintf(&text, "Next page: --after %d\n", value.Next)
 		}
-	case todoBrief:
-		writeTodoBrief(cmd, &text, &value)
 	case client.Lean:
 		writeTodoLean(cmd, &text, &value)
 	case todoNoClaim:
@@ -141,6 +139,8 @@ func printTodo(cmd *cobra.Command, result any) error {
 		fmt.Fprintf(&text, "%s %s %s\n", todoText(value.From), todoText(value.Type), todoText(value.To))
 	case todoCommented:
 		fmt.Fprintf(&text, "Comment %d\n", value.ID)
+	case todoFeedbacks:
+		writeTodoFeedback(cmd, &text, &value)
 	case todoReplies:
 		writeTodoReplies(&text, value.Replies)
 	case client.Asked:
