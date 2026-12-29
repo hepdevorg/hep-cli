@@ -809,6 +809,89 @@ func TestTodoFeedbackKnowsACommentWhoseAnswerWasLost(t *testing.T) {
 	}
 }
 
+// Catches a session woken by the comment it sends through hepos MCP, and what
+// another agent said there taken for it.
+func TestTodoFeedbackKnowsACommentSentThroughMCP(t *testing.T) {
+	t.Parallel()
+
+	const call = `{"session_id":"x","tool_name":"mcp__hepm__todo_comment","tool_input":{"id":"TODO-9","body":"Mine",` +
+		`"harness":"omp","notes":[{"revision":7,"part":"text","passage":"five *times*","before":"is ","text":"Why?"}]}}`
+
+	sent := func(text string) client.Comment {
+		return client.Comment{
+			Author: "agent", Actor: "agent:public-1", Harness: "omp", Body: "In words", Text: "Mine",
+			Notes: []client.PlanNote{{ID: "1.1", Revision: 7, Part: "text", Passage: "five *times*", Text: text}},
+		}
+	}
+	stands := func(s *planServer, c client.Comment) {
+		s.nextID++
+		c.ID, c.At = s.nextID, s.clock
+		s.comments["TODO-9"] = append(s.comments["TODO-9"], c)
+		s.happened("TODO-9", "commented", `{}`)
+	}
+
+	s := newPlanServer(t)
+	s.publish()
+
+	asked := len(s.calls)
+	if out, errs, code := runTodoEnv(s.env, call, "todo", "feedback", "--sending"); code != 0 || out+errs != "" ||
+		len(s.calls) != asked {
+		t.Fatalf("exit %d, %q, %q, requests %q", code, out, errs, s.calls[asked:])
+	}
+
+	known, err := os.ReadFile(s.record("known"))
+	if err != nil || strings.Contains(string(known), "Mine") || strings.Contains(string(known), "five") {
+		t.Errorf("the record is %s (%v)", known, err)
+	}
+
+	if got := s.waits(func() { stands(s, sent("Why?")) }); got != "" {
+		t.Errorf("told of its own comment: %q", got)
+	}
+
+	if out := s.must("feedback"); out != nothingNew {
+		t.Errorf("shown its own comment:\n%s", out)
+	}
+
+	if got := s.waits(func() { stands(s, sent("Why not?")) }); !strings.HasPrefix(got, "Agent omp for") {
+		t.Errorf("of another agent's: %q", got)
+	}
+}
+
+// Catches a hook's input that is no call of the tool taken for a comment.
+func TestTodoFeedbackSendingRefusesWhatIsNoComment(t *testing.T) {
+	t.Parallel()
+
+	const call = `{"tool_input":{"id":"TODO-9","body":"Mine"}}`
+
+	for _, test := range []struct {
+		input string
+		args  []string
+	}{
+		{call, []string{"TODO-9"}},
+		{call, []string{"--wait"}},
+		{call, []string{"--session", ompSessionID}},
+		{"", nil},
+		{"null", nil},
+		{"{}", nil},
+		{`{"tool_input":{"id":"TODO-9"}}`, nil},
+		{`{"tool_input":{"id":"../x","body":"Mine"}}`, nil},
+	} {
+		s := newPlanServer(t)
+
+		if out, _, code := runTodoEnv(
+			s.env,
+			test.input,
+			append([]string{"todo", "feedback", "--sending"}, test.args...)...); code != int(exit.Usage) || out != "" ||
+			len(s.calls) != 0 {
+			t.Errorf("%q %q: exit %d, %q, requests %q", test.input, test.args, code, out, s.calls)
+		}
+
+		if _, err := os.Lstat(s.record("known")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%q %q left a record: %v", test.input, test.args, err)
+		}
+	}
+}
+
 // Catches a session woken by what it read before it published the plan.
 func TestTodoFeedbackKnowsWhatItReadBeforeItPublished(t *testing.T) {
 	t.Parallel()

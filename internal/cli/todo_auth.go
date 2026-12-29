@@ -15,6 +15,7 @@ import (
 
 	heptclient "github.com/hepdevorg/hep-cli/pkg/todo"
 
+	"github.com/hepdevorg/hep-cli/internal/exit"
 	"github.com/hepdevorg/hep-cli/internal/gateway"
 )
 
@@ -240,6 +241,40 @@ func todoPersonClient(env *Env, cmd *cobra.Command, envName string) (*heptclient
 	}
 
 	return todoClientWithPerson(env, cmd, service, profile)
+}
+
+// todoIdentity is who todoClient would act as. It asks nobody, so its answer
+// has no credential to send and it never renews the sign-in.
+func todoIdentity(env *Env, cmd *cobra.Command, envName string) (todoAuth, error) {
+	profile, err := todoProfile(env, cmd, envName)
+	if err != nil {
+		return todoAuth{}, err
+	}
+
+	key, found, err := envAPIKey(env, todoKeyVariable, profile)
+	if err != nil || found {
+		return todoAuth{holder: string(key)}, err
+	}
+
+	service, err := newHepService(env, cmd, "", "")
+	if err != nil {
+		return todoAuth{}, err
+	}
+
+	if key, found, err = storedAPIKey(service, profile, gateway.AudienceTodo); err != nil || found {
+		return todoAuth{holder: string(key)}, err
+	}
+
+	session, _, err := service.LoadSession(profile)
+	if err != nil {
+		return todoAuth{}, err
+	}
+
+	if session == nil {
+		return todoAuth{}, exit.New(exit.Auth, "hep is not signed in to hepos Todo")
+	}
+
+	return todoAuth{holder: session.Workspace + "/" + session.Subject}, nil
 }
 
 func todoClientWithPerson(
