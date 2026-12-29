@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -17,44 +16,33 @@ import (
 // maxProjectText bounds one project name or slug hep prints.
 const maxProjectText = 256
 
-// projectWriters says who can change projects.
-const projectWriters = "Changing projects needs a personal key of a workspace owner or admin holding " +
-	"approvals.write_projects (" + approvalsKeyVariable + " or one stored with `hep key store approvals`), or " +
-	"the console; a session from hep login cannot change projects."
-
-// projectFlags names the flag behind each field a project_invalid refusal names.
-var projectFlags = map[string]string{"name": "--name", "slug": "--slug", "repositories": "--repo"}
+// projectsMoved tells someone who tries to change a project here where to.
+const projectsMoved = "`hep approvals projects` only lists projects; add or change them with `hep projects`, and " +
+	"merge or remove them in the hepos Accounts console"
 
 func approvalsProjectsCommand(env *Env, envName *string) *cobra.Command {
 	command := &cobra.Command{
 		Use:   "projects",
-		Short: "List and manage the workspace's projects",
-		Long: "List the workspace's projects (the default), or create, rename, re-slug, assign repositories to, " +
-			"merge and delete them. A project is named by its slug or any of its aliases; a repository " +
+		Short: "List the workspace's projects",
+		Long: "List the workspace's projects, as hepos Approvals groups proposals by them. A repository " +
 			"(github.com/<owner>/<name>) belongs to at most one project, which its proposals follow unless they " +
-			"name another. " + projectWriters,
-		Args: noArgs,
+			"name another. hepos Accounts keeps the projects for every product: add or change them with " +
+			"`hep projects`, and merge or remove them in its console.",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return exit.New(exit.Usage, projectsMoved)
+			}
+
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, _ []string) error { return listProjects(env, cmd, *envName) },
 	}
-
-	command.AddCommand(
-		approvalsProjectsListCommand(env, envName),
-		approvalsProjectsCreateCommand(env, envName),
-		approvalsProjectsUpdateCommand(env, envName),
-		approvalsProjectsMergeCommand(env, envName),
-		approvalsProjectsDeleteCommand(env, envName),
-	)
+	command.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return exit.New(exit.Usage, flagError(err).Error()+"; "+projectsMoved)
+	})
+	command.AddCommand(approvalsProjectsListCommand(env, envName))
 
 	return command
-}
-
-// slugArg reads the one project slug argument; the server resolves aliases.
-func slugArg(cmd *cobra.Command, args []string) error {
-	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
-		return exit.New(exit.Usage, cmd.CommandPath()+" takes one project slug or alias")
-	}
-
-	return nil
 }
 
 func approvalsProjectsListCommand(env *Env, envName *string) *cobra.Command {
@@ -74,7 +62,7 @@ func listProjects(env *Env, cmd *cobra.Command, envName string) error {
 
 	projects, err := run.client.Projects(cmd.Context())
 	if err != nil {
-		return projectError(err)
+		return apiError(err)
 	}
 
 	if jsonOutput(cmd) {
@@ -90,7 +78,7 @@ func listProjects(env *Env, cmd *cobra.Command, envName string) error {
 	if len(projects) == 0 {
 		_, err = fmt.Fprintln(
 			run.out(),
-			commandHints(cmd, "No projects. Create one with `hep approvals projects create --name NAME`."),
+			commandHints(cmd, "No projects. Create one with `hep projects create --name NAME`."),
 		)
 
 		return err
@@ -121,259 +109,12 @@ func cleanList(values []string) string {
 	return strings.Join(cleaned, ", ")
 }
 
-func approvalsProjectsCreateCommand(env *Env, envName *string) *cobra.Command {
-	var body hepa.NewProject
-
-	command := &cobra.Command{
-		Use:   "create --name NAME [--slug SLUG] [--repo REPOSITORY]...",
-		Short: "Create a project",
-		Args:  noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if strings.TrimSpace(body.Name) == "" {
-				return exit.New(exit.Usage, "--name is required")
-			}
-
-			run, err := newApprovalsRun(env, cmd, *envName)
-			if err != nil {
-				return err
-			}
-
-			project, err := run.client.CreateProject(cmd.Context(), body)
-			if err != nil {
-				return projectError(err)
-			}
-
-			return run.printProject(project, "Created")
-		},
-	}
-
-	command.Flags().StringVar(&body.Name, "name", "", "The project's display name")
-	command.Flags().StringVar(&body.Slug, "slug", "", "The project's slug (default: derived from --name)")
-	command.Flags().StringArrayVar(&body.Repositories, "repo", nil,
-		"A repository (github.com/<owner>/<name>) whose proposals belong to the project; repeatable")
-
-	return command
-}
-
-func approvalsProjectsUpdateCommand(env *Env, envName *string) *cobra.Command {
-	var (
-		name, slug string
-		repos      []string
-		noRepos    bool
-	)
-
-	command := &cobra.Command{
-		Use:   "update SLUG [--name NAME] [--slug SLUG] [--repo REPOSITORY]... [--no-repos]",
-		Short: "Rename a project, change its slug or replace its repositories",
-		Long: "Change the project named by SLUG (its slug or an alias). A new --slug keeps the old one as an " +
-			"alias. --repo replaces the project's repositories with the ones given; --no-repos removes them all.",
-		Args: slugArg,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			var change hepa.ProjectChange
-
-			flags := cmd.Flags()
-			if flags.Changed("name") {
-				change.Name = &name
-			}
-
-			if flags.Changed("slug") {
-				change.Slug = &slug
-			}
-
-			switch {
-			case noRepos && len(repos) > 0:
-				return exit.New(exit.Usage, "--repo and --no-repos cannot be combined")
-			case noRepos:
-				change.Repositories = &[]string{}
-			case len(repos) > 0:
-				change.Repositories = &repos
-			}
-
-			if change == (hepa.ProjectChange{}) {
-				return exit.New(exit.Usage, "nothing to change: give --name, --slug, --repo or --no-repos")
-			}
-
-			run, err := newApprovalsRun(env, cmd, *envName)
-			if err != nil {
-				return err
-			}
-
-			project, err := run.client.UpdateProject(cmd.Context(), args[0], change)
-			if err != nil {
-				return projectError(err)
-			}
-
-			return run.printProject(project, "Updated")
-		},
-	}
-
-	command.Flags().StringVar(&name, "name", "", "A new display name")
-	command.Flags().StringVar(&slug, "slug", "", "A new slug; the current one becomes an alias")
-	command.Flags().StringArrayVar(&repos, "repo", nil,
-		"Replace the project's repositories with these (github.com/<owner>/<name>); repeatable")
-	command.Flags().BoolVar(&noRepos, "no-repos", false, "Remove every repository from the project")
-
-	return command
-}
-
-func approvalsProjectsMergeCommand(env *Env, envName *string) *cobra.Command {
-	var into string
-
-	command := &cobra.Command{
-		Use:   "merge SLUG --into SLUG",
-		Short: "Merge a project into another",
-		Long: "Move the proposals and repositories of the project named by SLUG to the --into project; every " +
-			"slug of the merged project becomes an alias of the target, and the merged project is gone.",
-		Args: slugArg,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if strings.TrimSpace(into) == "" {
-				return exit.New(exit.Usage, "--into names the project to merge into")
-			}
-
-			run, err := newApprovalsRun(env, cmd, *envName)
-			if err != nil {
-				return err
-			}
-
-			project, err := run.client.MergeProject(cmd.Context(), args[0], into)
-			if err != nil {
-				return projectError(err)
-			}
-
-			return run.printProject(project, "Merged "+gateway.Clean(args[0], maxProjectText)+" into")
-		},
-	}
-
-	command.Flags().StringVar(&into, "into", "", "The slug or alias of the project to merge into")
-
-	return command
-}
-
-func approvalsProjectsDeleteCommand(env *Env, envName *string) *cobra.Command {
-	var yes bool
-
-	command := &cobra.Command{
-		Use:   "delete SLUG [--yes]",
-		Short: "Delete a project",
-		Long: "Delete the project named by SLUG. Its proposals follow their repository's project again, its " +
-			"repositories lose their project, and its slugs stay reserved. Asks for confirmation unless --yes.",
-		Args: slugArg,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			slug := args[0]
-
-			if !yes {
-				if env.Terminal == nil || !env.Terminal(env.Stdin) {
-					return exit.New(exit.Usage, "deleting a project needs confirmation: pass --yes")
-				}
-
-				ok, err := env.confirm(cmd.Context(), cmd.ErrOrStderr(), "Delete project "+
-					gateway.Clean(slug, maxProjectText)+"? Its slugs stay reserved.")
-				if err != nil {
-					return err
-				}
-
-				if !ok {
-					return exit.New(exit.OK, "cancelled; nothing was deleted")
-				}
-			}
-
-			run, err := newApprovalsRun(env, cmd, *envName)
-			if err != nil {
-				return err
-			}
-
-			if err = run.client.DeleteProject(cmd.Context(), slug); err != nil {
-				return projectError(err)
-			}
-
-			if jsonOutput(cmd) {
-				return printJSON(cmd, struct {
-					Deleted string `json:"deleted"`
-				}{slug})
-			}
-
-			_, err = fmt.Fprintf(run.out(), "Deleted project %s\n", gateway.Clean(slug, maxProjectText))
-
-			return err
-		},
-	}
-
-	command.Flags().BoolVar(&yes, "yes", false, "Delete without asking for confirmation")
-
-	return command
-}
-
-func (r *approvalsRun) printProject(project hepa.Project, verb string) error {
-	if jsonOutput(r.cmd) {
-		return printJSON(r.cmd, project)
-	}
-
-	_, err := fmt.Fprintf(r.out(), "%s project %s (%s)\n  aliases: %s\n  repositories: %s\n", verb,
-		gateway.Clean(project.Name, maxProjectText), gateway.Clean(project.Slug, maxProjectText),
-		cleanList(project.Aliases), cleanList(project.Repositories))
-
-	return err
-}
-
-// projectError explains the project refusals; the exit code is apiError's.
-func projectError(err error) error {
-	problem, ok := errors.AsType[*hepa.Problem](err)
-	if !ok {
-		return apiError(err)
-	}
-
-	var message string
-
-	detail := gateway.Clean(problem.Detail, maxText)
-
-	switch problem.Code {
-	case hepa.ProjectNotFound:
-		message = "no project of this workspace has that slug or alias; list them with `hep approvals projects`"
-	case hepa.ProjectInvalid:
-		message = "the project is invalid"
-		if flag, ok := projectFlags[problem.Field]; ok {
-			message = flag + " is invalid"
-		}
-
-		if detail != "" {
-			message += ": " + detail
-		}
-
-		detail = ""
-	case hepa.ProjectExists:
-		message = "that slug is already a project's slug or alias (slugs stay reserved after a delete or merge)"
-	case hepa.RepositoryAssigned:
-		message = "a repository already belongs to another project"
-		if problem.Project != "" {
-			message = "a repository already belongs to project " + gateway.Clean(problem.Project, maxProjectText)
-		}
-
-		message += "; remove it there first"
-		detail = ""
-	case hepa.ProjectMergeSelf:
-		message = "a project cannot be merged into itself"
-	case hepa.RoleRequired:
-		message = "only workspace owners and admins can change projects"
-	case hepa.RecentSignInRequired:
-		message = projectWriters
-		detail = ""
-	default:
-		return apiError(err)
-	}
-
-	if detail != "" {
-		message += " (" + detail + ")"
-	}
-
-	return exit.With(exit.CodeOf(apiError(err)), errors.New(message))
-}
-
 // unknownProject refuses a --project that names no existing project, listing
 // the ones the api offered.
 func unknownProject(projects []hepa.ProjectRef) error {
 	if len(projects) == 0 {
 		return exit.New(exit.Usage, "--project names no project, and the workspace has none; create one with "+
-			"`hep approvals projects create --name NAME`")
+			"`hep projects create --name NAME`")
 	}
 
 	var text strings.Builder
