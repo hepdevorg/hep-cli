@@ -93,8 +93,10 @@ hep gateway requests REQUEST_ID > request.json      # the body, ready to send ag
 ```
 
 A workspace can store its requests for 7 days (Settings, Stored requests). Its owners and admins read them here with
-hep's sign-in, never with a key. A body can contain code and personal data, and hepos records who read it. `CHANGED`
-is `yes` when a secret in it was masked or hepos had shortened the request, so it is not exactly what the client sent.
+hep's sign-in, never with a key. A list has 20 requests, or as many as `--limit` says, from 1 to 100. When there are
+more, it ends with a cursor: repeat the command with the same `--session` and `--cursor CURSOR`. A body can contain code and personal data, and hepos records who read it. `CHANGED`
+is `yes` when a secret in it was masked or hepos had shortened the request; printing such a request warns on stderr.
+Otherwise the body is the JSON that the client sent, without `harness_context`, though not its exact bytes.
 
 ## hepos Gateway (key mode)
 

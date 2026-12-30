@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -27,7 +28,8 @@ type RecordedRequest struct {
 	Protocol       string    `json:"protocol"`
 	RequestedModel string    `json:"requested_model"`
 	CreatedAt      time.Time `json:"created_at"`
-	// Changed is set when Body is not exactly what the client sent.
+	// Changed is set when a secret in Body is masked or the Gateway had shortened
+	// it. Otherwise it is the JSON the client sent, without harness_context.
 	Changed   bool            `json:"changed"`
 	BodyBytes int64           `json:"body_bytes"`
 	Body      json.RawMessage `json:"body,omitempty"`
@@ -110,7 +112,12 @@ func (s *Service) recorded(ctx context.Context, profile Profile, workspace, path
 
 	response, err := s.HTTP.Do(request)
 	if err != nil {
-		return err
+		// A url.Error names the whole URL, with the session ID and cursor in it.
+		if failed, ok := errors.AsType[*url.Error](err); ok {
+			err = failed.Err
+		}
+
+		return fmt.Errorf("reading stored requests from the Gateway: %w", err)
 	}
 
 	if response.StatusCode != http.StatusOK {

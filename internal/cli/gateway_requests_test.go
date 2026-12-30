@@ -41,7 +41,7 @@ func TestGatewayRequestsListsAndPrintsTheExactBody(t *testing.T) {
 	}
 
 	out, stderr, code = f.run("", "gateway", "requests", recordedID)
-	if code != 0 || out != body+"\n" {
+	if code != 0 || out != body+"\n" || !strings.Contains(stderr, "changed this request") {
 		t.Fatalf("one request = %d, %q %s", code, out, stderr)
 	}
 }
@@ -51,6 +51,7 @@ func TestGatewayRequestsNamesWhyItCannotRead(t *testing.T) {
 
 	for status, want := range map[int]exit.Code{
 		http.StatusUnauthorized: exit.Auth, http.StatusForbidden: exit.Blocked, http.StatusNotFound: exit.NotFound,
+		http.StatusBadRequest: exit.Usage,
 	} {
 		f := byokFixture(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
 
@@ -62,5 +63,27 @@ func TestGatewayRequestsNamesWhyItCannotRead(t *testing.T) {
 	f := byokFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("an invalid ID was sent") })
 	if _, _, code := f.run("", "gateway", "requests", "../provider-connections"); code != int(exit.Usage) {
 		t.Errorf("invalid ID = exit %d", code)
+	}
+}
+
+func TestGatewayRequestsKeepsFlagValuesOutOfNetworkErrors(t *testing.T) {
+	t.Parallel()
+
+	const session, cursor = "session-do-not-print", "cursor-do-not-print"
+
+	f := byokFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		connection, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		_ = connection.Close()
+	})
+
+	out, stderr, code := f.run("", "gateway", "requests", "--session", session, "--cursor", cursor, "--json")
+	if code == 0 || strings.Contains(out+stderr, session) || strings.Contains(out+stderr, cursor) {
+		t.Fatalf("lost connection = %d, %s%s", code, out, stderr)
 	}
 }

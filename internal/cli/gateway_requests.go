@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -29,8 +28,8 @@ func gatewayRequestsCommand(env *Env) *cobra.Command {
 		Use:   "requests [REQUEST_ID]",
 		Short: "List the requests your workspace stored, or print one",
 		Long: "List the requests that hepos Gateway stored because the workspace chose to store its requests " +
-			"(Settings, Stored requests), newest first. With a request ID, print that request's body as the " +
-			"client sent it, ready to send again; it can contain code and personal data, and hepos records " +
+			"(Settings, Stored requests), newest first. With a request ID, print the JSON of " +
+			"that request, ready to send again; it can contain code and personal data, and hepos records " +
 			"that you read it. Only owners and admins may do either.",
 		Example: "  hep gateway requests --env qa\n" +
 			"  hep gateway requests --session SESSION_ID --json\n" +
@@ -70,6 +69,11 @@ func gatewayRequestsCommand(env *Env) *cobra.Command {
 
 				if jsonOutput(cmd) {
 					return printJSON(cmd, request)
+				}
+
+				if request.Changed {
+					fmt.Fprintln(cmd.ErrOrStderr(), "hep: hepos changed this request before storing it (a masked "+
+						"secret, or shortened context), so don't compare it with what was first sent")
 				}
 
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", request.Body)
@@ -119,9 +123,9 @@ func writeRecorded(cmd *cobra.Command, page gateway.RecordedRequests) error {
 		}
 
 		// The client chose its model name and session ID.
-		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%s\t%s\n", printableField(request.ID),
-			request.CreatedAt.UTC().Format(time.RFC3339), printableField(request.RequestedModel), request.BodyBytes,
-			changed, printableField(request.SessionID))
+		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%s\t%s\n", terminalText(request.ID),
+			request.CreatedAt.UTC().Format(time.RFC3339), terminalText(request.RequestedModel), request.BodyBytes,
+			changed, terminalText(request.SessionID))
 	}
 
 	if err := table.Flush(); err != nil {
@@ -129,21 +133,14 @@ func writeRecorded(cmd *cobra.Command, page gateway.RecordedRequests) error {
 	}
 
 	if page.NextCursor != "" {
-		fmt.Fprintf(out, "\nMore: --cursor %s\n", printableField(page.NextCursor))
+		fmt.Fprintf(
+			out,
+			"\nMore: repeat the command with the same flags and --cursor %s\n",
+			terminalText(page.NextCursor),
+		)
 	}
 
 	return nil
-}
-
-// printableField keeps control characters out of the terminal and the table.
-func printableField(value string) string {
-	return strings.Map(func(r rune) rune {
-		if r < ' ' || r >= 0x7f && r < 0xa0 {
-			return -1
-		}
-
-		return r
-	}, value)
 }
 
 func recordedError(profile gateway.Profile, err error) error {
@@ -153,6 +150,8 @@ func recordedError(profile gateway.Profile, err error) error {
 	}
 
 	switch refused.Status {
+	case http.StatusBadRequest:
+		return exit.New(exit.Usage, "hepos did not accept these flags; a cursor needs the same --session as its list")
 	case http.StatusUnauthorized:
 		return exit.New(
 			exit.Auth,
