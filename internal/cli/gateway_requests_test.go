@@ -79,7 +79,9 @@ func TestGatewayRequestsKeepsFlagValuesOutOfNetworkErrors(t *testing.T) {
 			return
 		}
 
-		_ = connection.Close()
+		if err = connection.Close(); err != nil {
+			t.Error(err)
+		}
 	})
 
 	out, stderr, code := f.run("", "gateway", "requests", "--session", session, "--cursor", cursor, "--json")
