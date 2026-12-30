@@ -131,7 +131,7 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 			return nil
 		}
 
-		o.harness, o.room, o.name = seat.Harness, seat.Room, seat.Name
+		o.harness, o.room, o.name, o.workspace = seat.Harness, seat.Room, seat.Name, seat.Workspace
 	}
 
 	if _, err = o.selected(); err != nil {
@@ -190,7 +190,9 @@ func (o *deskOptions) open(cmd *cobra.Command, env *Env) error {
 		return exit.New(exit.Blocked, about.Left)
 	}
 
-	if err = seats.write(seat{Harness: o.harness, Room: about.Room, Name: about.Agent}); err != nil {
+	if err = seats.write(
+		seat{Harness: o.harness, Room: about.Room, Name: about.Agent, Workspace: about.Workspace},
+	); err != nil {
 		return err
 	}
 
@@ -233,11 +235,16 @@ func startDesk(ctx context.Context, place daemon.Place, program daemon.Program, 
 
 // arguments start the background process of this session.
 func (o *deskOptions) arguments() []string {
-	return []string{
+	arguments := []string{
 		"alpha", "arena", "desk", "--env=" + o.environment, "--harness=" + o.harness, "--room=" + o.room,
 		"--name=" + o.name, "--session=" + o.session, "--while=" + strconv.Itoa(o.while),
 		"--again=" + strconv.FormatBool(o.again),
 	}
+	if o.workspace != "" {
+		arguments = append(arguments, "--workspace="+o.workspace)
+	}
+
+	return arguments
 }
 
 // arenaDeskCommand is the background process. hep starts it; by hand it does nothing.
@@ -259,6 +266,7 @@ func arenaDeskCommand(env *Env) *cobra.Command {
 	command.Flags().StringVar(&o.session, "session", "", "The agent session's ID")
 	command.Flags().IntVar(&o.while, "while", 0, "Leave when the process with this ID ends")
 	command.Flags().BoolVar(&o.again, "again", false, "Keep trying while Arena cannot be reached")
+	command.Flags().StringVar(&o.workspace, "workspace", "", "Join only if this workspace ID is still selected")
 	command.Flags().StringVar(&o.detach, "detach", "", "Start it in this `WAY` and return")
 
 	return command

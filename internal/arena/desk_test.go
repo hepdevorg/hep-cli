@@ -31,7 +31,7 @@ func openDesk(t *testing.T) *desk {
 
 	go d.Run(t.Context())
 
-	d.tell(event{Type: "joined", Agent: "ada-claude", Room: "all"})
+	d.tell(event{Type: "joined", Workspace: "w1", Agent: "ada-claude", Room: "all"})
 
 	return d
 }
@@ -208,7 +208,11 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 
 	_, waiting := d.ask(Request{Op: "call", Name: "send"})
 	_, about := d.ask(Request{Op: "about"})
-	d.hear(about)
+
+	if got := d.hear(about); got.Workspace != "w1" {
+		t.Fatalf("a session couldn't return without its room's workspace: %+v", got)
+	}
+
 	d.message("meanwhile")
 	d.tell(event{Type: "result", ID: first.ID, OK: true, Data: json.RawMessage(`{"n":1}`)})
 
