@@ -150,9 +150,10 @@ forced tool. A Virtual Model such as Anthropic Coding hides that name, so hep's 
 may serve it, and applies omp's own rule for each of them. omp then sends only what all of them accept. For a forced
 tool, that means the model is offered the tool and chooses itself, as when you pick Claude Opus 5.6 directly.
 
-### What omp tells hepos about its agents
+### What omp tells hepos about its agents and conversations
 
-Some models, such as Anthropic Coding, can choose a model for each agent. For those, and only when hepos asks for it,
+Some models can choose a model for each agent, such as Anthropic Coding, or for each conversation too, such as OpenAI
+Coding. For those, and only when hepos asks for it,
 omp says in each request what the request serves, in the field `harness_context`. hepos removes the field before the
 request goes to the provider. It grants nothing.
 
@@ -162,7 +163,7 @@ request goes to the provider. It grants nothing.
 | `session_id` | your conversation, in its agents' requests too |
 | `agent_id` | the agent, the same for its whole life |
 | `agent_type` | `task`, `reviewer` or `security-reviewer`; `custom` for any other, `scout` too |
-| `agent_start` | `true` until the agent has its first answer |
+| `agent_start` | `true` until the agent, or your conversation, has its first answer |
 
 The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field,
 and hepos serves them as it serves your conversation: titles, summaries, advisors, and agents in a session without a file

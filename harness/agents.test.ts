@@ -86,8 +86,10 @@ async function session(t: TestContext, agent: Agent, file: string | undefined, i
 
 const started = { request_class: "subagent", session_id: conversation, agent_id: agentId, agent_type: "task", agent_start: true };
 
+const talk = { request_class: "main", session_id: conversation, agent_start: true };
+
 void test("a request says whether it serves the conversation, an agent or an agent's agent", async (t) => {
-  assert.deepEqual(await (await session(t, main, `${folder}.jsonl`)).said(), { request_class: "main", session_id: conversation });
+  assert.deepEqual(await (await session(t, main, `${folder}.jsonl`)).said(), talk);
   assert.deepEqual(await (await session(t, task, `${folder}/FixAcmeLogin.jsonl`)).said(), started);
   assert.deepEqual(
     await (await session(t, { ...task, name: "scout" }, `/data_${agentId}${folder}/FixAcmeLogin/FixAcmeLogin.Look.jsonl`)).said(),
@@ -112,6 +114,16 @@ void test("an agent starts once: not after an answer or a summary, but still aft
 
   answered("error");
   assert.deepEqual(await said(), started, "its first request failed");
+  answered();
+  assert.deepEqual(await said(), running);
+  branch.splice(0, Infinity, { type: "compaction" });
+  assert.deepEqual(await said(), running, "only a summary is left");
+});
+
+void test("a conversation starts once too: a model chosen for its first message must not be chosen again", async (t) => {
+  const { agent_start: _, ...running } = talk;
+  const { said, answered, branch } = await session(t, main, `${folder}.jsonl`);
+
   answered();
   assert.deepEqual(await said(), running);
   branch.splice(0, Infinity, { type: "compaction" });
