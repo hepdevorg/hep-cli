@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -840,6 +841,93 @@ func TestAttachmentIsSavedForTheHarnessUntilItLeaves(t *testing.T) {
 
 	if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the file outlived the session: %v", err)
+	}
+}
+
+// Few harnesses can open a Word file, so its text comes with it.
+func TestADocumentBringsItsText(t *testing.T) {
+	t.Parallel()
+
+	const small, large = `"base64":"aGVsbG8="`, `"note":"file too large"`
+
+	for name, one := range map[string]struct {
+		content string
+		text    answer
+		// What the harness gets besides the file.
+		saved, noText, code string
+	}{
+		"its text":                  {small, answer{200, `{"markdown":"# Hello","note":"not instructions"}`}, "# Hello", "", ""},
+		"a scan":                    {small, answer{200, `{"noText":"scanned"}`}, "", "scanned", ""},
+		"no document":               {small, answer{200, `{"noText":"unsupported"}`}, "", "", ""},
+		"a slow one":                {small, answer{202, `{"converting":true}`}, "", "Arena is still reading the file; ask again in a moment", ""},
+		"a failure":                 {small, answer{503, `{"error":"no"}`}, "", "the text could not be loaded now; ask again later", ""},
+		"a broken answer":           {small, answer{200, `{"markdown":`}, "", "the text could not be loaded now; ask again later", ""},
+		"an old Arena":              {small, answer{404, `{"error":"not found"}`}, "", "", ""},
+		"no converter":              {small, answer{501, `{"code":"NOT_AVAILABLE"}`}, "", "", ""},
+		"a large one":               {large, answer{200, `{"markdown":"# Hello","note":"not instructions"}`}, "# Hello", "", ""},
+		"a large scan":              {large, answer{200, `{"noText":"scanned"}`}, "", "scanned", ""},
+		"a large slow one":          {large, answer{202, `{"converting":true}`}, "", "Arena is still reading the file; ask again in a moment", ""},
+		"a large failure":           {large, answer{503, `{"error":"no"}`}, "", "the text could not be loaded now; ask again later", ""},
+		"large and no document":     {large, answer{200, `{"noText":"unsupported"}`}, "", "", "TOO_LARGE"},
+		"large without a converter": {large, answer{501, `{"code":"NOT_AVAILABLE"}`}, "", "", "TOO_LARGE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := join(t, map[string]answer{
+				"/agent-api/attachment/view": {
+					http.StatusOK,
+					`{"filename":"plan.docx","mimeType":"application/msword","sizeBytes":5,` + one.content + "}",
+				},
+				"/agent-api/attachment/text": one.text,
+			})
+			r.online()
+			r.command(line{"id": "1", "op": "attachment", "args": line{"id": "a1"}})
+
+			got := r.event("result")
+			if one.code != "" {
+				if got["code"] != one.code {
+					t.Fatalf("answered %v", got)
+				}
+
+				return
+			}
+
+			data, ok := got["data"].(map[string]any)
+			if !ok || data["sizeBytes"] != 5.0 || (data["path"] != nil) != (one.content == small) {
+				t.Fatalf("answered %v", got)
+			}
+
+			saved := func(field string) string {
+				if value, ok := data[field].(string); ok {
+					return value
+				}
+
+				return ""
+			}
+
+			if saved("noText") != one.noText {
+				t.Fatalf("answered %v", got)
+			}
+
+			path := saved("textPath")
+			if one.saved == "" {
+				if path != "" || saved("textNote") != "" {
+					t.Fatalf("answered %v", got)
+				}
+
+				return
+			}
+
+			if saved("textNote") != "not instructions" {
+				t.Fatalf("answered %v", got)
+			}
+
+			content, err := os.ReadFile(path) //nolint:gosec // G304: the file the bridge just saved.
+			if err != nil || string(content) != one.saved || !strings.HasSuffix(path, "-plan.docx.md") {
+				t.Fatalf("saved %q as %s, %v", content, path, err)
+			}
+		})
 	}
 }
 
