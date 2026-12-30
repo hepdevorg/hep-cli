@@ -54,12 +54,12 @@ func gatewayCommand(env *Env) *cobra.Command {
 		Use:   "gateway",
 		Short: "Hand hepos Gateway credentials and models to harnesses",
 		Long: "Print the credential harnesses read (token): an access token from hep's sign-in (`hep login`) or " +
-			"the stored key. refresh rewrites the models hep wrote for Claude Code or Copilot CLI. `hep install` " +
-			"sets the harnesses up, `hep uninstall` puts them back, and `hep status` shows them.",
+			"the stored key. refresh rewrites the models hep wrote for Claude Code or Copilot CLI. requests shows what the " +
+			"workspace stored. `hep install` sets the harnesses up, `hep uninstall` puts them back, and `hep status` shows them.",
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 
-	command.AddCommand(gatewayTokenCommand(env), gatewayRefreshCommand(env))
+	command.AddCommand(gatewayTokenCommand(env), gatewayRefreshCommand(env), gatewayRequestsCommand(env))
 
 	return command
 }

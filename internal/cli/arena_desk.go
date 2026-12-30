@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net"
 	"path/filepath"
 	"regexp"
@@ -34,6 +35,9 @@ const (
 	// arenaFarewell is how long it still tells why the session is in no room.
 	arenaFarewell = 5 * time.Second
 	arenaDial     = 5 * time.Second
+	// arenaPatience is the longest pause before a session that was opened again
+	// tries once more to return to its room.
+	arenaPatience = 30 * time.Second
 	// arenaTold bounds what one wake-up shows the model. The rest is in the room.
 	arenaTold = 40_000
 )
@@ -232,6 +236,7 @@ func (o *deskOptions) arguments() []string {
 	return []string{
 		"alpha", "arena", "desk", "--env=" + o.environment, "--harness=" + o.harness, "--room=" + o.room,
 		"--name=" + o.name, "--session=" + o.session, "--while=" + strconv.Itoa(o.while),
+		"--again=" + strconv.FormatBool(o.again),
 	}
 }
 
@@ -253,6 +258,7 @@ func arenaDeskCommand(env *Env) *cobra.Command {
 	o.flags(command)
 	command.Flags().StringVar(&o.session, "session", "", "The agent session's ID")
 	command.Flags().IntVar(&o.while, "while", 0, "Leave when the process with this ID ends")
+	command.Flags().BoolVar(&o.again, "again", false, "Keep trying while Arena cannot be reached")
 	command.Flags().StringVar(&o.detach, "detach", "", "Start it in this `WAY` and return")
 
 	return command
@@ -339,6 +345,18 @@ func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk, in *i
 	cmd.SetContext(ctx)
 
 	bridge, err := o.enter(cmd, env)
+	for wait := time.Second; o.again && exit.CodeOf(err) == exit.Failure && ctx.Err() == nil; {
+		pause := wait + mathrand.N(wait) //nolint:gosec // Not all sessions at the same moment.
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
+			bridge, err = o.enter(cmd, env)
+		}
+
+		wait = min(wait*2, arenaPatience)
+	}
+
 	if err == nil {
 		err = bridge.Run(ctx, in, desk)
 	}
@@ -529,6 +547,8 @@ func arenaCallCommand(env *Env) *cobra.Command {
 			"  decide  trigger, decision, reason, to, summary\n" +
 			"  read    target, limit, before, after, around\n" +
 			"  react   msg, emoji, remove\n" +
+			"  edit    msg, content\n" +
+			"  delete  msg\n" +
 			"  tasks   target\n" +
 			"  create  target, title, after, priority\n" +
 			"  claim   target, number\n" +
@@ -633,6 +653,8 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 		"decide":    {op: "decide", renamed: map[string]string{"trigger": "messageId"}},
 		"read":      {op: "read", target: "channel"},
 		"react":     {op: "react", renamed: map[string]string{"msg": "messageId"}},
+		"edit":      {op: "edit", renamed: map[string]string{"msg": "messageId"}},
+		"delete":    {op: "delete", renamed: map[string]string{"msg": "messageId"}},
 		"tasks":     {op: "tasks", target: "channel"},
 		"create":    {op: "new-task", target: "target"},
 		"claim":     {op: "claim", target: "channel"},

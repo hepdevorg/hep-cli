@@ -84,6 +84,20 @@ seconds and never installs anything. When the Gateway does not answer, it change
 3 when hepos is not set up in that tool, 4 when you changed a model hep wrote, 5 when the sign-in or key is refused, and
 6 when the environment selects another configuration than the one set up. The hepos plugin runs it for you.
 
+### Read stored requests
+
+```sh
+hep gateway requests --env qa                       # newest first, without their content
+hep gateway requests --session SESSION_ID --json
+hep gateway requests REQUEST_ID > request.json      # the body, ready to send again
+```
+
+A workspace can store its requests for 7 days (Settings, Stored requests). Its owners and admins read them here with
+hep's sign-in, never with a key. A list has 20 requests, or as many as `--limit` says, from 1 to 100. When there are
+more, it ends with a cursor: repeat the command with the same `--session` and `--cursor CURSOR`. A body can contain code and personal data, and hepos records who read it. `CHANGED`
+is `yes` when a secret in it was masked or hepos had shortened the request; printing such a request warns on stderr.
+Otherwise the body is the JSON that the client sent, without `harness_context`, though not its exact bytes.
+
 ## hepos Gateway (key mode)
 
 ```sh
@@ -156,11 +170,11 @@ forced tool. A Virtual Model such as Anthropic Coding hides that name, so hep's 
 may serve it, and applies omp's own rule for each of them. omp then sends only what all of them accept. For a forced
 tool, that means the model is offered the tool and chooses itself, as when you pick Claude Opus 5.6 directly.
 
-### What omp tells hepos about its agents
+### What omp tells hepos about its agents and conversations
 
-Some models, such as Anthropic Coding, can choose a model for each agent. For those, and only when hepos asks for it,
-omp says in each request what the request serves, in the field `harness_context`. hepos removes the field before the
-request goes to the provider. It grants nothing.
+Some models can choose a model for each agent, such as Anthropic Coding, or for each conversation too, such as OpenAI
+Coding. For those, and only when hepos asks for it, omp says in each request what the request serves, in the field
+`harness_context`. hepos removes the field before the request goes to the provider. It grants nothing.
 
 | In `harness_context` | Value |
 | --- | --- |
@@ -168,11 +182,12 @@ request goes to the provider. It grants nothing.
 | `session_id` | your conversation, in its agents' requests too |
 | `agent_id` | the agent, the same for its whole life |
 | `agent_type` | `task`, `reviewer` or `security-reviewer`; `custom` for any other, `scout` too |
-| `agent_start` | `true` until the agent has its first answer |
+| `agent_start` | `true` until the agent, or your conversation, has its first answer |
 
-The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field,
-and hepos serves them as it serves your conversation: titles, summaries, advisors, and agents in a session without a file
-(`--no-session`).
+The IDs are omp's own session IDs. Names you or a model gave an agent are never sent. Other requests have no such field:
+titles, summaries, advisors, and agents in a session without a file (`--no-session`). hepos serves them with the model's
+General kind of work. If OpenAI Coding chose a stronger model for your conversation, its summary still comes from the
+General model, which reads the whole conversation at full price once.
 
 **Your agents follow the default model, not always the one you chose for a session.** After `/model` for one session, the
 bundled `scout` and `reviewer` still use the default model. To move all bundled agents, set the model as `default` in

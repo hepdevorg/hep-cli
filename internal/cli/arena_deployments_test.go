@@ -36,6 +36,29 @@ func TestArenaDeploymentStartPrintsTheIDAlone(t *testing.T) {
 	}
 }
 
+func TestArenaDeploymentThatWaitsNamesTheOtherOne(t *testing.T) {
+	t.Parallel()
+
+	f := newArenaFixture(t)
+	f.answer = `{"id":"d1","room":"ship"}`
+	start := []string{"alpha", "arena", "deployment", "start", "--title", "Shop", "--to", "QA", "--version", "v2"}
+
+	f.run(exit.OK, append(start, "--waiting-for", "Checkout")...)
+
+	want := `POST /api/hep/deployments {"title":"Shop","environment":"QA","version":"v2","state":"waiting",` +
+		`"step":"Waiting for Checkout"}`
+	if len(f.calls) != 1 || f.calls[0] != want {
+		t.Fatalf("sent %q", f.calls)
+	}
+
+	f.run(exit.Usage, append(start, "--waiting-for", "Checkout", "--step", "Building")...)
+	f.run(exit.Usage, append(start, "--waiting-for", " ")...)
+
+	if len(f.calls) != 1 {
+		t.Fatalf("Arena was asked for a card that waits for nothing, or waits and runs: %q", f.calls)
+	}
+}
+
 func TestArenaDeploymentUpdate(t *testing.T) {
 	t.Parallel()
 

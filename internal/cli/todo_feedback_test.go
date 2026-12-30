@@ -71,6 +71,9 @@ func newPlanServer(t *testing.T) *planServer {
 	}
 	s.env = todoTestEnv(t, s.answer)
 	s.env.Source["PI_SESSION_ID"], s.env.Source["OMPCODE"] = ompSessionID, "1"
+	// A hook that runs out of time leaves its request behind, which would then
+	// reach the server beside the next command's.
+	s.env.Todo.HookTimeout, s.env.Todo.HookLimit = time.Minute, time.Minute
 	s.env.Todo.Now = func() time.Time { return s.clock }
 	s.env.Todo.Sleep = func(ctx context.Context, pause time.Duration) error {
 		s.clock = s.clock.Add(pause)
@@ -803,6 +806,93 @@ func TestTodoFeedbackKnowsACommentWhoseAnswerWasLost(t *testing.T) {
 	// It is not the session's: hepos Todo refused that one.
 	if got := s.waits(nil); !strings.HasPrefix(got, "Agent omp for Ana Souza left 1 note") {
 		t.Errorf("another agent's comment: %q", got)
+	}
+}
+
+// Catches a session woken by the comment it sends through hepos MCP, and what
+// another agent said there taken for it.
+func TestTodoFeedbackKnowsACommentSentThroughMCP(t *testing.T) {
+	t.Parallel()
+
+	const call = `{"session_id":"x","tool_name":"mcp__hepm__todo_comment","tool_input":{"id":"TODO-9","body":"Mine",` +
+		`"harness":"omp","notes":[{"revision":7,"part":"text","passage":"five *times*","before":"is ","text":"Why?"}]}}`
+
+	sent := func(text string) client.Comment {
+		return client.Comment{
+			Author: "agent", Actor: "agent:public-1", Harness: "omp", Body: "In words", Text: "Mine",
+			Notes: []client.PlanNote{{ID: "1.1", Revision: 7, Part: "text", Passage: "five *times*", Text: text}},
+		}
+	}
+	stands := func(s *planServer, c client.Comment) {
+		s.nextID++
+		c.ID, c.At = s.nextID, s.clock
+		s.comments["TODO-9"] = append(s.comments["TODO-9"], c)
+		s.happened("TODO-9", "commented", `{}`)
+	}
+
+	s := newPlanServer(t)
+	s.publish()
+
+	asked := len(s.calls)
+	if out, errs, code := runTodoEnv(s.env, call, "todo", "feedback", "--sending"); code != 0 || out+errs != "" ||
+		len(s.calls) != asked {
+		t.Fatalf("exit %d, %q, %q, requests %q", code, out, errs, s.calls[asked:])
+	}
+
+	known, err := os.ReadFile(s.record("known"))
+	if err != nil || strings.Contains(string(known), "Mine") || strings.Contains(string(known), "five") {
+		t.Errorf("the record is %s (%v)", known, err)
+	}
+
+	for _, later := range []time.Duration{0, 26 * time.Hour} { // A person can approve the call days later.
+		s.clock = s.clock.Add(later)
+
+		if got := s.waits(func() { stands(s, sent("Why?")) }); got != "" {
+			t.Errorf("told of its own comment %v later: %q", later, got)
+		}
+	}
+
+	if out := s.must("feedback"); out != nothingNew {
+		t.Errorf("shown its own comment:\n%s", out)
+	}
+
+	if got := s.waits(func() { stands(s, sent("Why not?")) }); !strings.HasPrefix(got, "Agent omp for") {
+		t.Errorf("of another agent's: %q", got)
+	}
+}
+
+// Catches a hook's input that is no call of the tool taken for a comment.
+func TestTodoFeedbackSendingRefusesWhatIsNoComment(t *testing.T) {
+	t.Parallel()
+
+	const call = `{"tool_input":{"id":"TODO-9","body":"Mine"}}`
+
+	for _, test := range []struct {
+		input string
+		args  []string
+	}{
+		{call, []string{"TODO-9"}},
+		{call, []string{"--wait"}},
+		{call, []string{"--session", ompSessionID}},
+		{"", nil},
+		{"null", nil},
+		{"{}", nil},
+		{`{"tool_input":{"id":"TODO-9"}}`, nil},
+		{`{"tool_input":{"id":"../x","body":"Mine"}}`, nil},
+	} {
+		s := newPlanServer(t)
+
+		if out, _, code := runTodoEnv(
+			s.env,
+			test.input,
+			append([]string{"todo", "feedback", "--sending"}, test.args...)...); code != int(exit.Usage) || out != "" ||
+			len(s.calls) != 0 {
+			t.Errorf("%q %q: exit %d, %q, requests %q", test.input, test.args, code, out, s.calls)
+		}
+
+		if _, err := os.Lstat(s.record("known")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%q %q left a record: %v", test.input, test.args, err)
+		}
 	}
 }
 
@@ -1711,7 +1801,6 @@ func TestTodoPrimeHookPrintsTheBriefWhateverTheComments(t *testing.T) {
 
 	run := *s.env
 	run.Stdin, run.Stdout, run.Stderr = strings.NewReader(""), &printed, &printed
-	run.Todo.HookTimeout = 100 * time.Millisecond
 
 	reads := 0
 	s.before = func(request *http.Request) *http.Response {
@@ -1723,7 +1812,9 @@ func TestTodoPrimeHookPrintsTheBriefWhateverTheComments(t *testing.T) {
 			t.Errorf("the brief waits for the comments: %q", printed.String())
 		}
 
-		<-request.Context().Done()
+		if end, ok := request.Context().Deadline(); !ok || time.Until(end) > run.Todo.HookTimeout {
+			t.Error("the comments have more time than the hook")
+		}
 
 		return todoTestResponse(http.StatusGatewayTimeout, `{}`)
 	}
@@ -1737,8 +1828,6 @@ func TestTodoPrimeHookPrintsTheBriefWhateverTheComments(t *testing.T) {
 	if out := s.must("prime", "--hook", "--json"); reads != 1 || !strings.Contains(out, `"loop":"Work."`) {
 		t.Errorf("%d reads: %s", reads, out)
 	}
-
-	run.Todo.HookTimeout = 0
 
 	for _, test := range []struct {
 		loop int

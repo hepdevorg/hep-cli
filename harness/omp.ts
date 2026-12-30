@@ -339,7 +339,8 @@ function nameAgents(pi: Host, gateway: Gateway): void {
     if (!inConversation(payload, ctx.getSystemPrompt()[0] ?? "") || !(await gateway.takesHarnessContext(model.id))) return undefined;
 
     const id = sessionManager.getSessionId();
-    if (agent.kind === "main") return { ...payload, harness_context: { request_class: "main", session_id: id } };
+    const start = unanswered(sessionManager.getBranch()) ? { agent_start: true } : {};
+    if (agent.kind === "main") return { ...payload, harness_context: { request_class: "main", session_id: id, ...start } };
 
     const conversation = conversationOf(sessionManager.getSessionFile());
     if (conversation === undefined) return undefined;
@@ -351,7 +352,7 @@ function nameAgents(pi: Host, gateway: Gateway): void {
         session_id: conversation,
         agent_id: id,
         agent_type: namedAgents.has(agent.name) ? agent.name : "custom",
-        ...(unanswered(sessionManager.getBranch()) ? { agent_start: true } : {}),
+        ...start,
       },
     };
   });

@@ -129,6 +129,27 @@ grants nothing by itself.
 | 6 | Too many links were asked for (`retry_after_seconds`), the workspace is archived, or this Accounts does not make key links yet |
 | 10 | The credential is for another workspace than `--workspace` names |
 
+## hep projects
+
+```sh
+hep projects list
+hep projects create --name "Console" --repo hepdevorg/console
+hep projects update console --add-repo hepdevorg/console-docs
+```
+
+Lists, adds and changes the projects of the selected workspace (`hep workspaces use`), as hepos
+Accounts keeps them for every product. It uses your hep sign-in. Members can list; owners and admins
+can add and change. Merging and removing projects is done in the console.
+
+- `update` names the project by its slug or an earlier one. `--name` and `--slug` rename it; the old
+  slug keeps naming the project.
+- `--repo` (repeatable) sets all repositories, the main one first. `--add-repo` and `--remove-repo`
+  (repeatable) change single ones and keep the rest. Write `owner/name` or `github.com/owner/name`.
+  A repository belongs to at most one project.
+- If someone changed the project at the same time, nothing is saved (exit 4). Run the command again.
+- `--json` prints `env`, `workspace_id` and `projects` or `project`, each with `id`, `name`, `slug`,
+  `aliases`, `repositories`, `revision`, `created_at` and `updated_at`.
+
 ## hep overview
 
 ```sh

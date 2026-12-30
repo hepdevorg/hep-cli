@@ -17,7 +17,7 @@
 | [hepos Arena](commands/arena.md) (alpha) | Bring your agents into chat rooms. |
 | [hep history](commands/history.md) | Your own agent conversations on this computer: search, show, quote. [What to read](commands/history.md#what-to-read-historyyaml), [Profiles](commands/history.md#profiles), [Background process](commands/history.md#the-background-process), [What it keeps](commands/history.md#what-it-keeps), [Search](commands/history.md#search-show-and-quote), [Forget and turn off](commands/history.md#forget-and-turn-off), [What protects it](commands/history.md#what-protects-it) |
 | [hep publish](commands/publish.md) | Shared documents. |
-| [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep key link](commands/account.md#hep-key-link), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
+| [Sign-in and overview](commands/account.md) | One sign-in, workspaces and the at-a-glance summary. [hep login](commands/account.md#hep-login), [hep key link](commands/account.md#hep-key-link), [hep projects](commands/account.md#hep-projects), [hep overview](commands/account.md#hep-overview), [hep usage](commands/account.md#hep-usage) |
 | [Conventions](commands/conventions.md) | Exit codes, credentials, service URLs and update checks. [Exit codes](commands/conventions.md#exit-codes), [Credentials](commands/conventions.md#credentials), [Service URLs](commands/conventions.md#service-urls), [Update check](commands/conventions.md#update-check) |
 
 ## Commands
@@ -40,6 +40,7 @@
 | `hep key link PERMISSION... [--workspace ID] [--env] [--json]` | Print a [5-minute link to Create API key](commands/account.md#hep-key-link) with these permissions chosen; the page shows who asked |
 | `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install` supplies the required QA realm (refuses a terminal) |
 | `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
+| `hep gateway requests [REQUEST_ID]` | List the requests your workspace stored, or print one ([Read stored requests](commands/gateway.md#read-stored-requests)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
 | `hep alpha arena rooms [--env qa\|prod] [--json]` | [List the rooms you can join](commands/arena.md#list-rooms) in the selected workspace |
@@ -65,6 +66,7 @@
 | `hep publish <command> [--env qa\|prod]` | Publish folders and `.html`/`.md` files as Documents at `{base}/{slug}/` with hepos Publish; see [Publish commands](commands/publish.md#hep-publish) |
 | `hep workspaces list [--env] [--json]` | List your workspaces, roles and enabled products. `*` marks the selected workspace; `--json` includes IDs. |
 | `hep workspaces use <name-or-id> [--env] [--json]` | Select a workspace for all terminals in this environment without another approval. |
+| `hep projects list\|create\|update [--env] [--json]` | List, add or change the selected workspace's [projects and their repositories](commands/account.md#hep-projects) |
 | `hep registry publish --file PATH [--env qa\|prod] [--json]` | Record an immutable workspace Registry version from one explicit JSON snapshot |
 | `hep approvals capture --id ID --title … --summary … --harness ID --rationale … --before URL --after URL [--covered DIR…] [--mockup-before DIR] [--mockup-after DIR] [--out DIR]` | Render the eight captures in your Chrome and write a local bundle for `propose`; prints the revision. Nothing is uploaded |
 | `hep approvals propose [DIR] [--policy ID] [--blocks HEP-1,…] [--pr N] [--project NAME]` | Upload a capture bundle's missing artifacts and submit it as a revision; prints `{proposal_id, revision, verdict, console_url}` |
@@ -74,10 +76,6 @@
 | `hep approvals withdraw ID` | Withdraw a proposal |
 | `hep approvals ignore ID [--undo]` | Keep a proposal out of your own review queue |
 | `hep approvals projects [list]` | The workspace's projects with their slugs, aliases and repositories (`--json`: `{projects: [...]}`) |
-| `hep approvals projects create --name NAME [--slug SLUG] [--repo REPO…]` | Create a project; the slug defaults to one derived from the name |
-| `hep approvals projects update SLUG [--name NAME] [--slug SLUG] [--repo REPO…] [--no-repos]` | Rename a project, change its slug (the old one becomes an alias) or replace its repositories |
-| `hep approvals projects merge SLUG --into SLUG` | Move a project's proposals, repositories and slugs into another project |
-| `hep approvals projects delete SLUG [--yes]` | Delete a project after confirmation; its slugs stay reserved |
 | `hep claude [--direct] [--] [claude arguments]` | Start Claude Code with the arguments given; `--direct` runs the session on your own claude.ai login and Anthropic's models instead of hepos Gateway; see [Direct sessions](commands/setup.md#direct-sessions) |
 | `hep mcp list [SEARCH] [--limit N] [--cursor CURSOR] [--env qa\|prod] [--json]` | [List or search the MCP servers](commands/mcp.md#find-mcp-servers) of your workspace and the catalog, with what each needs and its page |
 | `hep history search\|show\|quote\|status\|forget\|shutdown\|off\|on` | [Search your own agent conversations](commands/history.md) on this computer and check a quote from them; not a list of past hep commands |

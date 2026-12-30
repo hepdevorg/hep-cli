@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +100,11 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 			want := todoAccess
 			if refreshes > 1 {
 				want = todoNewAccess
+			}
+
+			// An answer that leaves the comment's fate unknown, so its digest stays.
+			if r.URL.Path == "/v1/items/TODO-9/comments" {
+				return todoAuthReply(http.StatusBadGateway, `{}`), nil
 			}
 
 			if r.URL.Path != "/v1/ready" || r.Header.Get("Authorization") != "Bearer "+want {
@@ -224,9 +231,31 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 
 	now = now.Add(5 * time.Minute)
 
+	// A hook that is stopped while hep renews the sign-in could lose it.
+	env.Source["PI_SESSION_ID"] = ompSessionID
+	asked := calls
+
+	if out, errs, code := runTodoEnv(env, `{"tool_input":{"id":"TODO-9","body":"Mine"}}`, "todo", "feedback",
+		"--sending"); code != int(exit.OK) || out+errs != "" || refreshes != 1 || calls != asked {
+		t.Fatalf("--sending: exit %d, %q, refreshes %d, calls %d", code, out+errs, refreshes, calls-asked)
+	}
+
 	if code, _ = runTodoAuthCLI(env, "todo", "ready", "--env", "qa"); code != int(exit.OK) || refreshes != 2 {
 		t.Fatalf("Todo did not refresh its expired token (exit %d, refreshes %d)", code, refreshes)
 	}
+
+	if code, _ = runTodoAuthCLI(env, "todo", "comment", "TODO-9", "Mine"); code != int(exit.Failure) {
+		t.Fatalf("a comment without an answer: exit %d", code)
+	}
+
+	known, err := os.ReadFile((&planServer{env: env}).record("known"))
+	digests := regexp.MustCompile(`"digest":"([0-9a-f]+)"`).FindAllSubmatch(known, -1)
+
+	if err != nil || len(digests) != 2 || !bytes.Equal(digests[0][1], digests[1][1]) {
+		t.Fatalf("--sending does not know the comment as `hep todo comment` does: %s (%v)", known, err)
+	}
+
+	delete(env.Source, "PI_SESSION_ID")
 
 	code, output = runTodoAuthCLI(env, "logout")
 	if code == int(exit.OK) || strings.Contains(output, todoRotated) {
@@ -243,7 +272,7 @@ func TestTodoUsesTheEnvironmentSignIn(t *testing.T) {
 	}
 
 	code, output = runTodoAuthCLI(env, "todo", "ready", "--env", "qa")
-	if code != int(exit.Auth) || !strings.Contains(output, "hep login --env qa") || calls != 2 {
+	if code != int(exit.Auth) || !strings.Contains(output, "hep login --env qa") || calls != 3 {
 		t.Fatalf("missing Todo sign-in did not fail closed (exit %d, calls %d)", code, calls)
 	}
 }

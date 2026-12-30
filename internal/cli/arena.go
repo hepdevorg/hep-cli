@@ -305,8 +305,8 @@ func asPerson(ctx context.Context, run *gatewayRun, call func(*gateway.Minted) e
 		switch {
 		case err == nil:
 			return nil
-		case !errors.As(err, &refused):
-			return err
+		case !errors.As(err, &refused), refused.Status >= http.StatusInternalServerError:
+			return err // Arena may answer again in a moment.
 		case refused.Status == http.StatusUnauthorized && rejected == "":
 			signIn, rejected = minted.Session.ID, minted.Access.Token
 		case refused.Status == http.StatusUnauthorized:

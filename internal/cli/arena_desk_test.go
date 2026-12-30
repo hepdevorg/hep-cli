@@ -20,6 +20,8 @@ func TestDeskCallTakesTheNamesOfTheTools(t *testing.T) {
 		"decide": {"decide", `{"trigger":"b","decision":"accept"}`, `{"decision":"accept","messageId":"b"}`},
 		"read":   {"read", `{}`, `{"channel":"#all"}`},
 		"react":  {"react", `{"msg":"b","emoji":"👍"}`, `{"emoji":"👍","messageId":"b"}`},
+		"edit":   {"edit", `{"msg":"b","content":"a"}`, `{"content":"a","messageId":"b"}`},
+		"delete": {"delete", `{"msg":"b"}`, `{"messageId":"b"}`},
 		"create": {"new-task", `{"title":"a"}`, `{"target":"#all","title":"a"}`},
 		"update": {"update", `{"target":"#x","number":2}`, `{"channel":"#x","number":2}`},
 	} {

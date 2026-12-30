@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +29,9 @@ const (
 	maxFrame   = 1 << 20
 	minBackoff = time.Second
 	maxBackoff = 30 * time.Second
+	// minSpread is over how long the agents come back that Arena lost at once,
+	// as when it restarts.
+	minSpread  = 4 * time.Second
 	leaveGrace = 5 * time.Second
 	// Together the pauses last about four seconds. Arena delivers again after
 	// a longer failure.
@@ -62,6 +66,8 @@ var operations = map[string]struct{ method, path string }{
 	"update":    {http.MethodPost, "/agent-api/task/update"},
 	"new-task":  {http.MethodPost, "/agent-api/task/new"},
 	"react":     {http.MethodPost, "/agent-api/message/react"},
+	"edit":      {http.MethodPost, "/agent-api/message/edit"},
+	"delete":    {http.MethodPost, "/agent-api/message/delete"},
 	"themes":    {http.MethodGet, "/agent-api/themes"},
 	"theme":     {http.MethodPost, "/agent-api/themes"},
 	"documents": {http.MethodGet, "/agent-api/documents"},
@@ -202,13 +208,19 @@ func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) (err erro
 
 		select {
 		case <-ctx.Done():
-		case <-time.After(wait):
+		case <-time.After(reconnectPause(wait)):
 			// A computer that slept through the hourly renewals comes back here.
 			b.renew(ctx, stop)
 		}
 
 		wait = min(wait*2, maxBackoff)
 	}
+}
+
+// reconnectPause is wait and a random time on top, so that agents that lost
+// Arena at the same moment do not all return at the same moment.
+func reconnectPause(wait time.Duration) time.Duration {
+	return wait + rand.N(max(wait, minSpread)) //nolint:gosec // Only spreads the load.
 }
 
 func (b *Bridge) keepAccess(ctx context.Context, stop context.CancelCauseFunc) {

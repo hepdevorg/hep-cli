@@ -200,16 +200,11 @@ hep approvals update checkout-redesign --metadata build=813
 `ignore ID --undo` brings it back. Only you are affected, and deciding on it ends the ignore too. It
 needs your sign-in: a workspace key is refused.
 
-`projects` lists and manages the workspace's projects. A project has a display name, one slug and
-any number of alias slugs; commands name a project by its slug or any alias. A repository
-(`github.com/<owner>/<name>`) belongs to at most one project, and its proposals follow that project
-unless they name another. `update --slug` keeps the old slug as an alias, `--repo` replaces the
-project's repositories (`--no-repos` removes them all); `merge` moves the proposals, repositories and
-slugs of one project into another; `delete` asks for confirmation at a terminal (`--yes` skips it and
-is required without one), and slugs stay reserved after a delete. Changing projects needs a
-personal key of a workspace owner or admin holding `approvals.write_projects` (`HEP_APPROVALS_API_KEY`
-or one stored with `hep key store approvals`), or the console; a `hep login` session cannot change
-projects (hepos Approvals refuses it with `recent_sign_in_required`).
+`projects` lists the workspace's projects. A project has a display name, one slug and any number of
+alias slugs. A repository (`github.com/<owner>/<name>`) belongs to at most one project, and its
+proposals follow that project unless they name another. hepos Accounts keeps the projects for every
+product: add or change them with `hep projects`, and merge or remove them in its console. A change
+shows in Approvals a moment later.
 
 ### Hear the answer
 

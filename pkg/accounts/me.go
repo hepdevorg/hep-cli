@@ -1,7 +1,9 @@
-// Package accounts reads the signed-in person's workspaces from the Accounts API.
+// Package accounts reads the signed-in person's workspaces and their projects
+// from the Accounts API, and changes projects.
 package accounts
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -63,7 +65,7 @@ type MeWorkspace struct {
 	Products    []MeProduct `json:"products"`
 }
 
-// PersonConfig configures read access without a client credential.
+// PersonConfig configures access without a client credential.
 type PersonConfig struct {
 	// BaseURL is the Accounts API origin.
 	BaseURL string
@@ -71,7 +73,7 @@ type PersonConfig struct {
 	HTTPClient *http.Client
 }
 
-// Person reads the signed-in person's account data. It is safe for concurrent use.
+// Person uses the account API as the signed-in person. It is safe for concurrent use.
 type Person struct {
 	base          string
 	workspacesURL string
@@ -106,43 +108,55 @@ func (p *Person) Workspaces(ctx context.Context, accessToken string) ([]MeWorksp
 		return nil, errors.New("accountapi: Workspaces needs the person's access token")
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.workspacesURL, nil)
+	var answer struct {
+		Workspaces []MeWorkspace `json:"workspaces"`
+	}
+
+	err := p.call(ctx, http.MethodGet, p.workspacesURL, accessToken, nil, &answer)
+
+	return answer.Workspaces, err
+}
+
+// call sends body, when there is one, as the person and reads a successful
+// answer into answer. A refusal is an *Error.
+func (p *Person) call(ctx context.Context, method, address, accessToken string, body []byte, answer any) error {
+	request, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	request.Header.Set("Authorization", "Bearer "+accessToken)
 	request.Header.Set("Accept", "application/json")
 
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+
 	response, err := p.httpClient.Do(request)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
+	content, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
 	if err = errors.Join(err, response.Body.Close()); err != nil {
-		return nil, err
+		return err
 	}
 
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
 		var problem struct {
 			Code string `json:"code"`
 		}
 
-		if sonic.Unmarshal(body, &problem) != nil {
+		if sonic.Unmarshal(content, &problem) != nil {
 			problem.Code = ""
 		}
 
-		return nil, &Error{Status: response.StatusCode, Code: problem.Code}
+		return &Error{Status: response.StatusCode, Code: problem.Code}
 	}
 
-	var answer struct {
-		Workspaces []MeWorkspace `json:"workspaces"`
+	if sonic.Unmarshal(content, answer) != nil {
+		return errors.New("accountapi: malformed answer")
 	}
 
-	if sonic.Unmarshal(body, &answer) != nil {
-		return answer.Workspaces, errors.New("accountapi: malformed answer")
-	}
-
-	return answer.Workspaces, nil
+	return nil
 }

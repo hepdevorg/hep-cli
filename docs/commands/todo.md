@@ -331,12 +331,16 @@ with `update`, with or without `--regate`. What a subagent publishes belongs to 
   It follows the 50 plans the session published last. `hep todo feedback` and `prime` read all of them.
   `--session <id>` names the session, and `--while <pid>` ends it with that process or when the process
   moves to another session.
+- **`hep todo feedback --sending`** is for a hook that runs before the `todo_comment` tool of hepos MCP. It reads
+  the call from stdin, `{"tool_input": {"id": "TODO-9", "body": "…", "notes": […]}}`, and leaves that comment out as
+  the session's own. It stores a digest and no text, sends hepos Todo no request and prints nothing. The hepos
+  plugin runs it in omp and Claude Code.
 
 | Ends the wait | Does not |
 |---|---|
 | A person's comment, with or without notes | A reply to a note |
 | The first answer to the plan's gate, and a changed one | An agent's comment without notes |
-| Another agent's comment with notes | Anything the session wrote with `hep todo` |
+| Another agent's comment with notes | Anything the session wrote with `hep todo`, or with `todo_comment` of hepos MCP when the plugin is installed |
 
 Another session of the same person counts as another agent. A comment from before hepos Todo recorded who writes
 counts as a person's. The wait reads past events, so nobody gets an urgent email because an agent listens.
