@@ -40,6 +40,7 @@
 | `hep key link PERMISSION... [--workspace ID] [--env] [--json]` | Print a [5-minute link to Create API key](commands/account.md#hep-key-link) with these permissions chosen; the page shows who asked |
 | `hep gateway token --harness <id> --auth login\|key [--realm <domain>]` | Print a hepos Gateway access token from hep's sign-in (login) or the key (key) for a harness's helper; `hep install` supplies the required QA realm (refuses a terminal) |
 | `hep gateway refresh --harness claude-code\|copilot` | Rewrite only the models hep wrote there, within 3 seconds ([Refresh the models](commands/gateway.md#refresh-the-models)) |
+| `hep gateway requests [REQUEST_ID]` | List the requests your workspace stored, or print one ([Read stored requests](commands/gateway.md#read-stored-requests)) |
 | `hep todo <command> [--env qa\|prod]` | Work the hepos Todo queue; see [Todo commands](commands/todo.md#hep-todo) |
 | `hep flows <command> [--env qa\|prod]` | Build, test, promote and run hepos Flows workflows; see [Flows commands](commands/flows.md#hep-flows) |
 | `hep alpha arena rooms [--env qa\|prod] [--json]` | [List the rooms you can join](commands/arena.md#list-rooms) in the selected workspace |

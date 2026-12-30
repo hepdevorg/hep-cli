@@ -84,6 +84,18 @@ seconds and never installs anything. When the Gateway does not answer, it change
 3 when hepos is not set up in that tool, 4 when you changed a model hep wrote, 5 when the sign-in or key is refused, and
 6 when the environment selects another configuration than the one set up. The hepos plugin runs it for you.
 
+### Read stored requests
+
+```sh
+hep gateway requests --env qa                       # newest first, without their content
+hep gateway requests --session SESSION_ID --json
+hep gateway requests REQUEST_ID > request.json      # the body, ready to send again
+```
+
+A workspace can store its requests for 7 days (Settings, Stored requests). Its owners and admins read them here with
+hep's sign-in, never with a key. A body can contain code and personal data, and hepos records who read it. `CHANGED`
+is `yes` when a secret in it was masked or hepos had shortened the request, so it is not exactly what the client sent.
+
 ## hepos Gateway (key mode)
 
 ```sh
