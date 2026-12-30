@@ -42,6 +42,38 @@ function capture() {
   return { pi, registered };
 }
 
+// The Gateway keeps a conversation on one model and in one prompt cache by
+// this ID; another provider must never learn it.
+void test("a request to hepos names its conversation, and no other provider's does", () => {
+  const handlers: ((event: { headers: Record<string, string> }, ctx: unknown) => void)[] = [];
+  const { pi, registered } = capture();
+
+  register(
+    {
+      ...pi,
+      on: (event: string, handler: (typeof handlers)[number]) => {
+        if (event === "before_provider_headers") handlers.push(handler);
+        return () => undefined;
+      },
+    } as unknown as typeof pi,
+    createGateway(testProfile({ harness: "pi", client_id: "hepg-pi" }), headless),
+  );
+
+  const sent = (headers: Record<string, string>, session: string) => {
+    for (const handler of handlers) handler({ headers }, { sessionManager: { getSessionId: () => session } });
+    return headers["X-Session-ID"];
+  };
+
+  const ours = { Authorization: "Bearer t", ...registered[0].config.headers };
+
+  assert.equal(sent({ ...ours }, "one"), "one");
+  assert.equal(sent({ ...ours }, "one"), "one");
+  assert.equal(sent({ ...ours }, "two"), "two");
+  assert.equal(sent({ Authorization: "Bearer other" }, "one"), undefined);
+  assert.equal(sent({ Authorization: "Bearer other", "X-Harness-ID": "pi" }, "one"), undefined);
+  assert.equal(sent({ Authorization: "Bearer other", "X-Harness-ID": "pi", "X-Session-ID": "its own" }, "one"), "its own");
+});
+
 function setup(statusFile?: string, environment: typeof headless | typeof desktop = headless) {
   const fake = new FakeService();
   const clock = fakeClock();
@@ -130,7 +162,7 @@ void test("the installed extension registers the profile's provider", async () =
   assert.equal(config.name, "hepos Gateway (QA)");
   assert.equal(config.baseUrl, `${gateway}/v1`);
   assert.equal(config.api, "openai-completions");
-  assert.deepEqual(config.headers, { "X-Harness-ID": "pi" });
+  assert.equal(config.headers?.["X-Harness-ID"], "pi");
   assert.equal(config.apiKey, undefined);
 });
 
