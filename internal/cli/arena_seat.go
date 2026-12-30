@@ -21,6 +21,8 @@ type seat struct {
 	Harness string `json:"harness"`
 	Room    string `json:"room"`
 	Name    string `json:"name"`
+	// Workspace is the room's. Another workspace can have a room of that name.
+	Workspace string `json:"workspace"`
 }
 
 // seatFile keeps the seat of one session.
@@ -35,7 +37,7 @@ func (f seatFile) read() (seat, bool) {
 
 	content, err := os.ReadFile(string(f))
 
-	if err != nil || sonic.ConfigStd.Unmarshal(content, &kept) != nil || kept.Room == "" {
+	if err != nil || sonic.ConfigStd.Unmarshal(content, &kept) != nil || kept.Room == "" || kept.Workspace == "" {
 		return seat{}, false
 	}
 

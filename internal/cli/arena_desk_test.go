@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,5 +95,25 @@ func TestToldLeavesOutTheOldestWhenThereIsTooMuch(t *testing.T) {
 	text := told(&arena.Reply{Messages: []json.RawMessage{long, long, json.RawMessage(`{"text":"newest"}`)}}, "prod")
 	if !strings.Contains(text, "1 earlier or very long messages are left out") || !strings.Contains(text, "newest") {
 		t.Errorf("got %d characters: %s", len(text), text[:200])
+	}
+}
+
+// Catches a session that is opened again joining a room of the same name in
+// another workspace, which happened when its seat didn't say which one.
+func TestASeatReturnsOnlyToItsWorkspace(t *testing.T) {
+	t.Parallel()
+
+	file := seatFile(filepath.Join(t.TempDir(), "qa-s.seat"))
+	if err := file.write(seat{Harness: "claude-code", Room: "design", Name: "ada"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if kept, found := file.read(); found {
+		t.Errorf("returns without knowing the workspace: %+v", kept)
+	}
+
+	o := deskOptions{arenaOptions: arenaOptions{workspace: "w1"}}
+	if arguments := o.arguments(); !slices.Contains(arguments, "--workspace=w1") {
+		t.Errorf("the background process isn't told the workspace: %q", arguments)
 	}
 }

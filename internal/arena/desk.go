@@ -51,6 +51,7 @@ type Reply struct {
 	Agent     string            `json:"agent,omitempty"`
 	Room      string            `json:"room,omitempty"`
 	URL       string            `json:"url,omitempty"`
+	Workspace string            `json:"workspace,omitempty"`
 	Messages  []json.RawMessage `json:"messages,omitempty"`
 	Notices   []json.RawMessage `json:"coordination,omitempty"`
 	Mentioned bool              `json:"mentioned,omitempty"`
@@ -140,7 +141,7 @@ func (d *Desk) Run(ctx context.Context) {
 func (s *state) hear(got event) {
 	switch got.Type {
 	case "joined":
-		s.about = Reply{Agent: got.Agent, Room: got.Room, URL: got.URL}
+		s.about = Reply{Agent: got.Agent, Room: got.Room, URL: got.URL, Workspace: got.Workspace}
 	case "messages":
 		s.keep(s.kept, Reply{Messages: got.Messages, Notices: got.Notices, Mentioned: got.Mentioned})
 	case putBack:
