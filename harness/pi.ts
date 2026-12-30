@@ -7,6 +7,8 @@
 
 import type { ExtensionAPI, ExtensionContext, ProviderConfig, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
+import { randomUUID } from "node:crypto";
+
 import {
   CacheLives,
   createGateway,
@@ -37,6 +39,7 @@ const defaultContextWindow = 128_000;
 const piRefreshSkewMs = 0;
 // Names Pi's saved list in the status file.
 const listReader = "pi";
+const sessionHeader = "X-Session-ID";
 
 type RefreshContext = Parameters<NonNullable<ProviderConfig["refreshModels"]>>[0];
 type LoginCallbacks = Parameters<NonNullable<ProviderConfig["oauth"]>["login"]>[0];
@@ -50,11 +53,12 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
   const provider = gateway.profile.provider;
   // Ends a listing nobody waits for, but never the renewal before it, whose rotated tokens would be lost.
   const listing = new AbortController();
+  const placeholder = randomUUID();
   const config: ProviderConfig = {
     name: gateway.profile.name,
     baseUrl: gateway.openaiBaseUrl,
     api: "openai-completions",
-    headers: { ...gateway.headers },
+    headers: { ...gateway.headers, [sessionHeader]: placeholder },
     oauth: {
       name: gateway.profile.name,
       async login(callbacks) {
@@ -78,7 +82,7 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
   pi.registerProvider(provider, config);
   keepListCurrent(pi, gateway, listing);
   keepCacheAfterPause(pi, gateway);
-  nameConversation(pi, gateway);
+  nameConversation(pi, placeholder);
 
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant" || message.provider !== provider || message.stopReason !== "error") return undefined;
@@ -90,15 +94,14 @@ export function register(pi: Pick<ExtensionAPI, "registerProvider" | "on" | "set
 }
 
 /**
- * Tells hepos which conversation a request belongs to. Pi says neither the
- * model nor the provider of the request, so the provider's own headers mark
- * it: no other provider gets the ID.
+ * Tells hepos which conversation a request belongs to. Pi's hook runs for
+ * every provider and doesn't say which one a request goes to. Only the
+ * registered provider sends the random placeholder, so only its requests get
+ * the ID.
  */
-function nameConversation(pi: Pick<ExtensionAPI, "on">, gateway: Gateway): void {
-  const marks = Object.entries(gateway.headers);
-
+function nameConversation(pi: Pick<ExtensionAPI, "on">, placeholder: string): void {
   pi.on("before_provider_headers", ({ headers }, ctx) => {
-    if (marks.every(([name, value]) => headers[name] === value)) headers["X-Session-ID"] = ctx.sessionManager.getSessionId();
+    if (headers[sessionHeader] === placeholder) headers[sessionHeader] = ctx.sessionManager.getSessionId();
   });
 }
 

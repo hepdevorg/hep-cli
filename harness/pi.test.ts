@@ -70,6 +70,8 @@ void test("a request to hepos names its conversation, and no other provider's do
   assert.equal(sent({ ...ours }, "one"), "one");
   assert.equal(sent({ ...ours }, "two"), "two");
   assert.equal(sent({ Authorization: "Bearer other" }, "one"), undefined);
+  assert.equal(sent({ Authorization: "Bearer other", "X-Harness-ID": "pi" }, "one"), undefined);
+  assert.equal(sent({ Authorization: "Bearer other", "X-Harness-ID": "pi", "X-Session-ID": "its own" }, "one"), "its own");
 });
 
 function setup(statusFile?: string, environment: typeof headless | typeof desktop = headless) {
@@ -160,7 +162,7 @@ void test("the installed extension registers the profile's provider", async () =
   assert.equal(config.name, "hepos Gateway (QA)");
   assert.equal(config.baseUrl, `${gateway}/v1`);
   assert.equal(config.api, "openai-completions");
-  assert.deepEqual(config.headers, { "X-Harness-ID": "pi" });
+  assert.equal(config.headers?.["X-Harness-ID"], "pi");
   assert.equal(config.apiKey, undefined);
 });
 
