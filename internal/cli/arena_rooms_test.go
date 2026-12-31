@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -79,6 +80,10 @@ func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	if r.URL.Path == "/oauth/token" && r.ParseForm() == nil && r.PostForm.Get("resource") == "arena-api" {
+		if got := r.PostForm.Get("workspace_id"); got != fixtureWorkspace {
+			f.t.Errorf("asked for a token of workspace %q", got)
+		}
+
 		return approvalsAuthReply(http.StatusOK, `{"access_token":"`+arenaAccess+`","refresh_token":"`+
 			r.PostForm.Get("refresh_token")+`","token_type":"Bearer","expires_in":300}`), nil
 	}
@@ -211,6 +216,8 @@ func TestArenaConnectRenewsWithTheAgentsToken(t *testing.T) {
 		harness, leave := io.Pipe()
 		f.stdin = harness
 		f.renewed = func() { leave.Close() } //nolint:errcheck,gosec // Closing a pipe never fails.
+		// Without a renewal, the command would reconnect forever.
+		defer time.AfterFunc(time.Minute, f.renewed).Stop()
 
 		f.run(exit.OK, "alpha", "arena", "connect", "--session=s", "--room=design")
 
