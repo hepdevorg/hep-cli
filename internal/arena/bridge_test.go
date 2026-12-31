@@ -25,6 +25,9 @@ import (
 
 const patience = 10 * time.Second
 
+// errAskArena in renewals sends that renewal to the fake Arena.
+var errAskArena = errors.New("ask Arena")
+
 // line is any JSON object the bridge exchanges with the harness or Arena.
 type line map[string]any
 
@@ -100,9 +103,13 @@ func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *r
 		Change: func(ctx context.Context, session arena.Session, identity json.RawMessage) (json.RawMessage, error) {
 			return client.Change(ctx, "person", session, identity)
 		},
-		Renew: func(context.Context, arena.Session) error {
+		Renew: func(ctx context.Context, session arena.Session) error {
 			select {
 			case err := <-r.renewals:
+				if errors.Is(err, errAskArena) {
+					return client.Renew(ctx, "person", session)
+				}
+
 				return err
 			default:
 				return nil
@@ -750,6 +757,37 @@ func TestCommandsUseTheTokenArenaLastGave(t *testing.T) {
 	); got["id"] != "1" || got["ok"] != nil || got["error"] != "not granted" ||
 		got["code"] != "DENIED" {
 		t.Fatalf("answered %v", got)
+	}
+}
+
+// Arena renews an Ada only for the session that holds its token.
+func TestARenewalSaysWhichSessionAsks(t *testing.T) {
+	t.Parallel()
+
+	r := join(t, nil)
+	conn := r.online()
+
+	r.send(
+		conn,
+		line{"type": "agent:start", "agentId": "agent", "requestId": "r1", "config": line{"agentToken": "second"}},
+	)
+	r.frame(conn, "agent:status")
+	r.frame(conn, "rpc:ack")
+
+	r.renewals <- errAskArena
+
+	if err := conn.Close(websocket.StatusGoingAway, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := next(
+		t, r.calls, "the renewal",
+	); got != (call{http.MethodPut, "/api/hep/sessions/agent", "Bearer person"}) {
+		t.Fatalf("called %v", got)
+	}
+
+	if got := string(<-r.bodies); got != `{"agentToken":"second"}` {
+		t.Fatalf("sent %s", got)
 	}
 }
 
