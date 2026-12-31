@@ -80,8 +80,9 @@ func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	if r.URL.Path == "/oauth/token" && r.ParseForm() == nil && r.PostForm.Get("resource") == "arena-api" {
-		if got := r.PostForm.Get("workspace_id"); got != fixtureWorkspace {
-			f.t.Errorf("asked for a token of workspace %q", got)
+		// Accounts refuses a repeated one.
+		if got := r.PostForm["workspace_id"]; !slices.Equal(got, []string{fixtureWorkspace}) {
+			f.t.Errorf("asked for a token of workspaces %q", got)
 		}
 
 		return approvalsAuthReply(http.StatusOK, `{"access_token":"`+arenaAccess+`","refresh_token":"`+
