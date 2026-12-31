@@ -91,9 +91,17 @@ func (c Client) Join(ctx context.Context, accessToken string, request JoinReques
 	return session, nil
 }
 
-// Renew extends the agent's access as the person accessToken belongs to.
+// Renew extends the agent's access as the person accessToken belongs to. The
+// agent's own token tells Arena which session asks.
 func (c Client) Renew(ctx context.Context, accessToken string, session Session) error {
-	_, err := c.do(ctx, http.MethodPut, "/api/hep/sessions/"+url.PathEscape(session.AgentID), accessToken, "", nil)
+	body, err := sonic.ConfigStd.Marshal(struct {
+		AgentToken string `json:"agentToken"`
+	}{session.AgentToken})
+	if err != nil {
+		return fmt.Errorf("encode the renewal: %w", err)
+	}
+
+	_, err = c.do(ctx, http.MethodPut, "/api/hep/sessions/"+url.PathEscape(session.AgentID), accessToken, "", body)
 
 	return err
 }

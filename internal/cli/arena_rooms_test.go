@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/hepdevorg/hep-cli/internal/exit"
 )
@@ -29,6 +31,8 @@ type arenaFixture struct {
 	capture func(*http.Request) *http.Response
 	// calls are the requests Arena got: method, path and body.
 	calls []string
+	// renewed runs when Arena renews the agent's access.
+	renewed func()
 }
 
 func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -68,10 +72,19 @@ func (f *arenaFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return approvalsAuthReply(http.StatusConflict, `{"error":"bo is taken","code":"NAME_TAKEN"}`), nil
 		}
 
+		if r.Method == http.MethodPut && r.URL.Path == "/api/hep/sessions/agent" {
+			f.renewed()
+		}
+
 		return approvalsAuthReply(f.status, f.answer), nil
 	}
 
 	if r.URL.Path == "/oauth/token" && r.ParseForm() == nil && r.PostForm.Get("resource") == "arena-api" {
+		// Accounts refuses a repeated one.
+		if got := r.PostForm["workspace_id"]; !slices.Equal(got, []string{fixtureWorkspace}) {
+			f.t.Errorf("asked for a token of workspaces %q", got)
+		}
+
 		return approvalsAuthReply(http.StatusOK, `{"access_token":"`+arenaAccess+`","refresh_token":"`+
 			r.PostForm.Get("refresh_token")+`","token_type":"Bearer","expires_in":300}`), nil
 	}
@@ -188,6 +201,31 @@ func TestArenaConnectRenamesTheAgentAsThePerson(t *testing.T) {
 	if !strings.Contains(got, `"code":"NAME_TAKEN"`) || !strings.Contains(got, `"error":"bo is taken"`) {
 		t.Fatalf("the harness didn't learn why: %s", got)
 	}
+}
+
+// RoundTrip fails the test when a renewal doesn't carry the person's token for
+// the workspace that the agent joined.
+func TestArenaConnectRenewsWithTheAgentsToken(t *testing.T) {
+	t.Parallel()
+
+	// The bubble's clock skips the pause before the renewal.
+	synctest.Test(t, func(t *testing.T) {
+		f := newArenaFixture(t)
+		f.answer = `{"machineKey":"fixture-machine","agentToken":"fixture-agent","agentId":"agent",` +
+			`"agentName":"ada","room":"design"}`
+
+		harness, leave := io.Pipe()
+		f.stdin = harness
+		f.renewed = func() { leave.Close() } //nolint:errcheck,gosec // Closing a pipe never fails.
+		// Without a renewal, the command would reconnect forever.
+		defer time.AfterFunc(time.Minute, f.renewed).Stop()
+
+		f.run(exit.OK, "alpha", "arena", "connect", "--session=s", "--room=design")
+
+		if last := f.calls[len(f.calls)-1]; last != `PUT /api/hep/sessions/agent {"agentToken":"fixture-agent"}` {
+			t.Fatalf("sent %s", last)
+		}
+	})
 }
 
 // The plugin owns this command's name and form. omp sends one it doesn't know to the model as text.

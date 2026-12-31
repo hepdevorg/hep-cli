@@ -37,7 +37,9 @@ const (
 
 type approvalsAuthFixture struct {
 	// input is what the command reads from stdin.
-	input       string
+	input string
+	// stdin replaces input when the command has to stay after reading it.
+	stdin       io.Reader
 	t           *testing.T
 	env         cli.Env
 	now         time.Time
@@ -88,6 +90,10 @@ func (f *approvalsAuthFixture) run(want exit.Code, args ...string) string {
 	}()
 
 	env.Stdin, env.Stdout, env.Stderr = strings.NewReader(f.input), to, &stderr
+	if f.stdin != nil {
+		env.Stdin = f.stdin
+	}
+
 	code := cli.Execute(f.t.Context(), &env, qaTestArgs(args))
 
 	if err := errors.Join(to.Close(), <-copied); err != nil {

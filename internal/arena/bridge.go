@@ -240,7 +240,10 @@ func (b *Bridge) keepAccess(ctx context.Context, stop context.CancelCauseFunc) {
 // renew leaves the room only when the person lost their access. Arena enforces
 // the deadline itself, so any other failure can wait for the next attempt.
 func (b *Bridge) renew(ctx context.Context, stop context.CancelCauseFunc) {
-	if err := b.Renew(ctx, b.Session); errors.Is(err, ErrAccessEnded) {
+	session := b.Session
+	session.AgentToken = *b.token.Load()
+
+	if err := b.Renew(ctx, session); errors.Is(err, ErrAccessEnded) {
 		stop(err)
 	}
 }
