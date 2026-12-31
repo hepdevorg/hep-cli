@@ -15,7 +15,7 @@ require (
 	github.com/chromedp/cdproto v0.160.1
 	github.com/chromedp/chromedp v0.24.0
 	github.com/coder/websocket v1.8.17
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
 	github.com/google/uuid v1.6.0
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/pelletier/go-toml/v2 v2.4.3
