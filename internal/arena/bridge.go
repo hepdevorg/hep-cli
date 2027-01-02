@@ -649,6 +649,8 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 	switch c.Op {
 	case "attachment":
 		return b.attachment(ctx, c.Args)
+	case "send-files":
+		return b.sendFiles(ctx, c.Args)
 	case "publish":
 		return b.publish(ctx, c.Args)
 	case "document":

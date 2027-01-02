@@ -551,7 +551,7 @@ func arenaCallCommand(env *Env) *cobra.Command {
 		Use:   "call <operation> [arguments as JSON, or - for stdin]",
 		Short: "Post, read, decide or work on tasks in this session's room",
 		Long: "Do something in the room this session is in. The arguments are one JSON object:\n\n" +
-			"  send    target, content, reply_to, send_draft, question\n" +
+			"  send    target, content, reply_to, send_draft, question, files (local paths)\n" +
 			"  decide  trigger, decision, reason, to, summary\n" +
 			"  read    target, limit, before, after, around\n" +
 			"  react   msg, emoji, remove\n" +
@@ -708,6 +708,33 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 
 		delete(fields, "target")
 		fields[known.target] = target
+	}
+
+	if name == "send" && fields["files"] != nil {
+		var paths []string
+		if sonic.ConfigStd.Unmarshal(fields["files"], &paths) != nil || len(paths) == 0 {
+			return arena.Request{}, exit.New(exit.Usage, "files must be a nonempty list of local paths")
+		}
+
+		for i, path := range paths {
+			if path == "" {
+				return arena.Request{}, exit.New(exit.Usage, "a file path is empty")
+			}
+
+			absolute, err := filepath.Abs(path)
+			if err != nil {
+				return arena.Request{}, err
+			}
+
+			paths[i] = absolute
+		}
+
+		encoded, err := sonic.ConfigStd.Marshal(paths)
+		if err != nil {
+			return arena.Request{}, err
+		}
+
+		fields["files"], known.op = encoded, "send-files"
 	}
 
 	line, err := sonic.ConfigStd.Marshal(fields)

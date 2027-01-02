@@ -175,11 +175,18 @@ func (c Client) do(ctx context.Context, method, path, token, agentID string, bod
 func (c Client) send(
 	ctx context.Context, method, path, token, agentID, contentType string, body []byte,
 ) (json.RawMessage, error) {
-	request, err := http.NewRequestWithContext(ctx, method, c.Origin+path, bytes.NewReader(body))
+	return c.sendBody(ctx, method, path, token, agentID, contentType, bytes.NewReader(body), int64(len(body)))
+}
+
+func (c Client) sendBody(
+	ctx context.Context, method, path, token, agentID, contentType string, body io.Reader, size int64,
+) (json.RawMessage, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.Origin+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("build a request for Arena: %w", err)
 	}
 
+	request.ContentLength = size
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", contentType)
 

@@ -38,6 +38,17 @@ func TestDeskCallTakesTheNamesOfTheTools(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	got, err := deskCall("send", []byte(`{"target":"thread:1","reply_to":"b","files":["notes.md"]}`), "all")
+
+	var send struct {
+		Files []string `json:"files"`
+		Reply string   `json:"replyTo"`
+	}
+	if err != nil || got.Name != "send-files" || sonic.ConfigStd.Unmarshal(got.Args, &send) != nil ||
+		send.Reply != "b" || !slices.Equal(send.Files, []string{here}) {
+		t.Fatalf("send files: %s %s, %v", got.Name, got.Args, err)
+	}
+
 	for given, sent := range map[string]string{
 		`{"path":"notes.md","title":"a"}`: `{"path":"` + here + `","target":"#all","title":"a"}`,
 		`{"path":"/tmp/a.md","id":"d1"}`:  `{"id":"d1","path":"/tmp/a.md"}`,
