@@ -12,6 +12,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/bytedance/sonic"
 )
@@ -19,6 +20,8 @@ import (
 const (
 	maxAttachments = 10
 	maxAttachment  = 25 << 20
+	// A full 250 MiB batch takes over four minutes at 1 MiB/s.
+	attachmentUploadTimeout = 5 * time.Minute
 )
 
 // sendFiles uploads bytes only to Arena, and publishes the resulting IDs with
@@ -116,7 +119,12 @@ func (b *Bridge) uploadFiles(ctx context.Context, target string, paths []string)
 	parts = append(parts, bytes.NewReader(headers.Bytes()))
 	as := b.credentials()
 
-	data, err := b.Client.sendBody(ctx, http.MethodPost, "/agent-api/attachment/upload", as.Token, as.ID,
+	client := b.Client
+	upload := *client.HTTP
+	upload.Timeout = attachmentUploadTimeout
+	client.HTTP = &upload
+
+	data, err := client.sendBody(ctx, http.MethodPost, "/agent-api/attachment/upload", as.Token, as.ID,
 		form.FormDataContentType(), io.MultiReader(parts...), size+int64(headers.Len()))
 	if err != nil {
 		return nil, err
@@ -160,9 +168,9 @@ func openAttachment(path string) (*os.File, int64, error) {
 		return nil, 0, fmt.Errorf("check attachment: %w", err)
 	}
 
-	if !info.Mode().IsRegular() || info.Size() >= maxAttachment {
+	if !info.Mode().IsRegular() || info.Size() > maxAttachment {
 		return nil, 0, &APIError{
-			Message: "each attachment must be a regular file smaller than 25 MiB",
+			Message: "each attachment must be a regular file of at most 25 MiB",
 			Code:    "ATTACHMENT_INPUT",
 		}
 	}
