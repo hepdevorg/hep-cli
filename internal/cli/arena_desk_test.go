@@ -1,15 +1,22 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bytedance/sonic"
 
 	"github.com/hepdevorg/hep-cli/internal/arena"
+	"github.com/hepdevorg/hep-cli/internal/daemon"
 )
 
 // The skill describes one set of names for every harness, and Arena has others.
@@ -64,6 +71,200 @@ func TestDeskCallTakesTheNamesOfTheTools(t *testing.T) {
 		if got, err := deskCall(name, []byte(arguments), "all"); err == nil {
 			t.Errorf("%s %s was sent as %s", name, arguments, got.Args)
 		}
+	}
+}
+
+func TestDeskCallKeepsSymlinkParentLookup(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "real", "child")
+
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(child, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, contents := range map[string]string{"notes.txt": "not selected", "real/notes.txt": "selected"} {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Chdir(dir)
+
+	for _, path := range []string{"link/../notes.txt", dir + "/link/../notes.txt"} {
+		args, err := sonic.ConfigStd.Marshal(map[string][]string{"files": {path}})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		request, err := deskCall("send", args, "all")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var send struct {
+			Files []string `json:"files"`
+		}
+
+		if err = sonic.ConfigStd.Unmarshal(request.Args, &send); err != nil || len(send.Files) != 1 {
+			t.Fatalf("attachment paths %s: %v", request.Args, err)
+		}
+
+		got, err := os.ReadFile(send.Files[0])
+		if err != nil || string(got) != "selected" {
+			t.Fatalf("send %q selected %q: %v", path, got, err)
+		}
+	}
+}
+
+type deskTestTransport func(*http.Request) (*http.Response, error)
+
+func (transport deskTestTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestJoinedDeskCancelStopsAttachmentUpload(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	place := daemon.Place{Dir: dir, Name: "qa-session-123"}
+
+	lock, err := place.Take()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := lock.Release(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	listener, err := lock.Listen(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	running := &daemon.Running{Socket: listener.Addr().String()}
+
+	started, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(release)
+
+	calls := make(chan string, 8)
+	httpClient := &http.Client{Transport: deskTestTransport(func(r *http.Request) (*http.Response, error) {
+		status, data := http.StatusOK, "{}"
+
+		switch r.URL.Path {
+		case "/daemon/connect":
+			status = http.StatusServiceUnavailable
+		case "/agent-api/attachment/upload":
+			defer r.Body.Close() //nolint:errcheck // The request is a fixture.
+
+			close(started)
+
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-release:
+			}
+
+			// A completed upload can race with cancellation and still return its ID.
+			data = `{"attachments":[{"attachmentId":"f1"}]}`
+		case "/agent-api/message/send", "/agent-api/message/read":
+			calls <- r.URL.Path
+		}
+
+		return &http.Response{
+			StatusCode: status,
+			Body:       io.NopCloser(strings.NewReader(data)),
+			Header:     http.Header{},
+		}, nil
+	})}
+
+	bridge := arena.Bridge{
+		Client:  arena.Client{Origin: "https://arena.example", HTTP: httpClient},
+		Session: arena.Session{AgentID: "agent", AgentToken: "token", AgentName: "ada", Room: "all"},
+		Renew:   func(context.Context, arena.Session) error { return nil },
+	}
+	desk := arena.NewDesk()
+
+	go desk.Run(t.Context())
+	go answerAll(t.Context(), desk, listener)
+
+	bridgeDone := make(chan error, 1)
+
+	go func() { bridgeDone <- bridge.RunDesk(t.Context(), desk) }()
+
+	t.Cleanup(func() {
+		if err := <-bridgeDone; err != nil && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	})
+
+	path := filepath.Join(dir, "notes.txt")
+	if err = os.WriteFile(path, []byte("selected"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := sonic.ConfigStd.Marshal(map[string][]string{"files": {path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	request, err := deskCall("send", files, "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	finished := make(chan error, 1)
+
+	go func() {
+		_, err := askDeskConn(ctx, running, request)
+		finished <- err
+	}()
+
+	select {
+	case <-started:
+	case err = <-finished:
+		t.Fatalf("the joined call ended before its upload: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the joined call did not start its upload")
+	}
+
+	cancel()
+
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceling the joined command did not cancel its upload")
+	}
+
+	if err = <-finished; err == nil {
+		t.Fatal("the canceled command succeeded")
+	}
+
+	readCtx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+
+	reply, err := askDeskConn(readCtx, running, arena.Request{Op: "call", Name: "read"})
+	if err != nil || !reply.OK {
+		t.Fatalf("the next request did not succeed: %+v, %v", reply, err)
+	}
+
+	if got := <-calls; got != "/agent-api/message/read" {
+		t.Fatalf("the canceled upload was followed by %s instead of the queued read", got)
 	}
 }
 

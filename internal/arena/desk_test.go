@@ -3,7 +3,6 @@ package arena
 import (
 	"bufio"
 	"encoding/json"
-	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -19,15 +18,15 @@ type desk struct {
 	*Desk
 
 	t        *testing.T
-	commands *bufio.Reader
+	commands <-chan deskCommand
 	next     atomic.Int64
 }
 
 func openDesk(t *testing.T) *desk {
 	t.Helper()
 
-	in, commands := io.Pipe()
-	d := &desk{Desk: NewDesk(commands), t: t, commands: bufio.NewReader(in)}
+	server := NewDesk()
+	d := &desk{Desk: server, t: t, commands: server.commands}
 
 	go d.Run(t.Context())
 
@@ -196,14 +195,9 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 
 	_, slow := d.ask(Request{Op: "call", Name: "read", Args: json.RawMessage(`{"target":"#all"}`)})
 
-	line, err := d.commands.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var first command
-	if err = sonic.ConfigStd.Unmarshal(line, &first); err != nil || first.Op != "read" {
-		t.Fatalf("command %s: %v", line, err)
+	first := <-d.commands
+	if first.Op != "read" {
+		t.Fatalf("command %+v", first)
 	}
 
 	_, waiting := d.ask(Request{Op: "call", Name: "send"})
@@ -220,13 +214,9 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 
-	if line, err = d.commands.ReadBytes('\n'); err != nil {
-		t.Fatal(err)
-	}
-
-	var second command
-	if err = sonic.ConfigStd.Unmarshal(line, &second); err != nil || second.Op != "send" {
-		t.Fatalf("command %s: %v", line, err)
+	second := <-d.commands
+	if second.Op != "send" {
+		t.Fatalf("command %+v", second)
 	}
 
 	d.tell(event{Type: "result", ID: second.ID, Error: "no such room", Code: "NOT_FOUND"})

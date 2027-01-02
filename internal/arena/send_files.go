@@ -27,6 +27,10 @@ const (
 // sendFiles uploads bytes only to Arena, and publishes the resulting IDs with
 // the normal send operation so reply grants and held drafts still apply.
 func (b *Bridge) sendFiles(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	var args struct {
 		Target    string   `json:"target"`
 		Files     []string `json:"files"`
@@ -63,6 +67,10 @@ func (b *Bridge) sendFiles(ctx context.Context, raw json.RawMessage) (json.RawMe
 	body, err := sonic.ConfigStd.Marshal(message)
 	if err != nil {
 		return nil, fmt.Errorf("encode the message: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	return b.Client.agent(ctx, b.credentials(), http.MethodPost, "/agent-api/message/send", body)

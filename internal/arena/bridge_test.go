@@ -45,6 +45,7 @@ type room struct {
 	calls   chan call
 	bodies  chan []byte
 	answers map[string]answer
+	upload  func(*http.Request)
 	// failures is how many more reads of the inbox Arena answers with 503.
 	failures atomic.Int32
 	// due is whether Arena has something the agent should have received, until
@@ -76,8 +77,14 @@ func join(t *testing.T, answers map[string]answer) *room {
 func joinAsking(t *testing.T, answers map[string]answer, every time.Duration) *room {
 	t.Helper()
 
+	return joinUploading(t, answers, every, nil)
+}
+
+func joinUploading(t *testing.T, answers map[string]answer, every time.Duration, upload func(*http.Request)) *room {
+	t.Helper()
+
 	r := &room{
-		t: t, conns: make(chan *websocket.Conn, 4), calls: make(chan call, 16), answers: answers,
+		t: t, conns: make(chan *websocket.Conn, 4), calls: make(chan call, 16), answers: answers, upload: upload,
 		bodies: make(chan []byte, 16), lost: make(chan string, 16),
 		events: make(chan line, 16), done: make(chan error, 1), renewals: make(chan error, 1),
 	}
@@ -168,6 +175,14 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 
 	r.calls <- call{request.Method, request.URL.Path, request.Header.Get("Authorization")}
 
+	if request.URL.Path == "/agent-api/attachment/upload" && r.upload != nil {
+		r.upload(request)
+
+		if request.Context().Err() != nil {
+			return
+		}
+	}
+
 	if request.URL.Path == inbox {
 		r.lost <- request.URL.Query().Get("lost")
 
@@ -201,6 +216,92 @@ func (r *room) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if _, err := io.WriteString(w, found.body); err != nil {
 		r.t.Error(err)
 	}
+}
+
+func TestBridgeCancelsAttachmentUploadByRequestID(t *testing.T) {
+	t.Parallel()
+
+	canceled, release := make(chan struct{}), make(chan struct{})
+
+	r := joinUploading(t, map[string]answer{
+		"/agent-api/attachment/upload": {http.StatusOK, `{"attachments":[{"attachmentId":"f1"}]}`},
+	}, 0, func(request *http.Request) {
+		select {
+		case <-request.Context().Done():
+			close(canceled)
+		case <-release:
+		}
+	})
+
+	defer close(release)
+
+	r.online()
+
+	path := write(t, "notes.txt", "selected")
+	r.command(line{"id": "files", "op": "send-files", "args": line{"target": "#all", "files": []string{path}}})
+
+	if got := next(t, r.calls, "the upload"); got.path != "/agent-api/attachment/upload" {
+		t.Fatalf("got %v instead of the upload", got)
+	}
+
+	const readers = 12
+
+	go func() {
+		for i := range readers {
+			if _, err := fmt.Fprintf(r.in, "{\"id\":\"%d\",\"op\":\"read\"}\n", i); err != nil {
+				return
+			}
+		}
+	}()
+
+	var busy line
+
+	select {
+	case busy = <-r.events:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the full command queue did not reject any calls while the upload was blocked")
+	}
+
+	given, ok := busy["id"].(string)
+	if !ok {
+		t.Fatalf("the first overflow has no request ID: %v", busy)
+	}
+
+	accepted, err := strconv.Atoi(given)
+
+	if err != nil || accepted <= 0 || accepted >= readers || busy["type"] != "result" || busy["code"] != "BRIDGE_BUSY" {
+		t.Fatalf("the first overflow returned %v", busy)
+	}
+
+	for i := accepted + 1; i < readers; i++ {
+		if got := r.event("result"); got["id"] != strconv.Itoa(i) || got["code"] != "BRIDGE_BUSY" {
+			t.Fatalf("overflowed request %d returned %v", i, got)
+		}
+	}
+
+	r.command(line{"op": "cancel", "args": line{"id": "files"}})
+
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the JSONL cancel command did not cancel the blocked upload")
+	}
+
+	if got := r.event("result"); got["id"] != "files" || got["ok"] == true {
+		t.Fatalf("the canceled request returned %v", got)
+	}
+
+	for i := range accepted {
+		if got := next(t, r.calls, "the next request"); got.path != "/agent-api/message/read" {
+			t.Fatalf("expected the queued read instead of a message publication, got %v", got)
+		}
+
+		if got := r.event("result"); got["id"] != strconv.Itoa(i) || got["ok"] != true {
+			t.Fatalf("queued request %d returned %v", i, got)
+		}
+	}
+
+	r.noCalls()
 }
 
 // online accepts the bridge's next connection.

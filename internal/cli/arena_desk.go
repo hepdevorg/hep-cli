@@ -10,6 +10,7 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"net"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -308,15 +309,14 @@ func (o *deskOptions) serve(cmd *cobra.Command, env *Env) error {
 	serving, stop := context.WithCancel(context.WithoutCancel(cmd.Context()))
 	defer stop()
 
-	in, commands := io.Pipe()
-	desk := arena.NewDesk(commands)
+	desk := arena.NewDesk()
 
 	stopped := cmd.Context().Done()
 
 	go desk.Run(serving)
 	go answerAll(serving, desk, listener)
 
-	o.stay(cmd, env, desk, in)
+	o.stay(cmd, env, desk)
 
 	// Whoever waits hears why, and a hook that starts just now still does. When
 	// the session is gone, it may be opened again at once and needs this place.
@@ -331,7 +331,7 @@ func (o *deskOptions) serve(cmd *cobra.Command, env *Env) error {
 }
 
 // stay keeps the session in the room until it leaves or its process ends.
-func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk, in *io.PipeReader) {
+func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk) {
 	ctx, leave := context.WithCancelCause(cmd.Context())
 	defer leave(nil)
 
@@ -366,11 +366,8 @@ func (o *deskOptions) stay(cmd *cobra.Command, env *Env, desk *arena.Desk, in *i
 	}
 
 	if err == nil {
-		err = bridge.Run(ctx, in, desk)
+		err = bridge.RunDesk(ctx, desk)
 	}
-
-	// A caller that writes a command now must not wait forever.
-	in.Close() //nolint:errcheck,gosec // It never fails.
 
 	reason := "the session left"
 	if err != nil && ctx.Err() == nil {
@@ -411,6 +408,10 @@ func askDesk(ctx context.Context, place daemon.Place, asked arena.Request) (*are
 		return nil, errNoDesk
 	}
 
+	return askDeskConn(ctx, running, asked)
+}
+
+func askDeskConn(ctx context.Context, running *daemon.Running, asked arena.Request) (*arena.Reply, error) {
 	conn, err := running.Dial(ctx, arenaDial)
 	if err != nil {
 		return nil, err
@@ -716,17 +717,28 @@ func deskCall(name string, arguments []byte, room string) (arena.Request, error)
 			return arena.Request{}, exit.New(exit.Usage, "files must be a nonempty list of local paths")
 		}
 
+		var cwd string
+
 		for i, path := range paths {
 			if path == "" {
 				return arena.Request{}, exit.New(exit.Usage, "a file path is empty")
 			}
 
-			absolute, err := filepath.Abs(path)
-			if err != nil {
-				return arena.Request{}, err
+			if filepath.IsAbs(path) {
+				continue
 			}
 
-			paths[i] = absolute
+			if cwd == "" {
+				dir, err := os.Getwd()
+				if err != nil {
+					return arena.Request{}, err
+				}
+
+				cwd = strings.TrimSuffix(dir, string(filepath.Separator)) + string(filepath.Separator)
+			}
+
+			// Joining would clean out symlink/.. before the filesystem sees it.
+			paths[i] = cwd + path
 		}
 
 		encoded, err := sonic.ConfigStd.Marshal(paths)

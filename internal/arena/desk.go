@@ -27,15 +27,21 @@ const (
 var errDeskClosed = errors.New("this session is not in a room anymore")
 
 // Desk serves a session whose harness can't hold a connection to a room: it can
-// only run commands and hooks. The desk speaks to a Bridge as a harness does,
-// keeps what arrives until the session takes it, and answers one request per
-// connection.
+// only run commands and hooks. The desk keeps what arrives until the session
+// takes it, and answers one request per connection.
 type Desk struct {
-	commands io.Writer // the Bridge's input
+	commands chan deskCommand
 	events   chan event
 	requests chan request
 	gone     chan int
+	left     chan struct{}
 	done     chan struct{}
+}
+
+type deskCommand struct {
+	command
+
+	caller context.Context
 }
 
 // Request is the one line a command sends to the desk.
@@ -70,14 +76,14 @@ type request struct {
 	reply chan Reply // holds one, so that the desk never waits for a caller
 }
 
-// NewDesk returns a desk that writes the session's commands to the Bridge.
-// Give the Bridge the desk as its output.
-func NewDesk(commands io.Writer) *Desk {
+// NewDesk returns a desk for a session served by Bridge.RunDesk.
+func NewDesk() *Desk {
 	return &Desk{
-		commands: commands,
+		commands: make(chan deskCommand),
 		events:   make(chan event),
 		requests: make(chan request),
 		gone:     make(chan int),
+		left:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}
 }
@@ -121,6 +127,7 @@ func (d *Desk) Run(ctx context.Context) {
 	defer close(d.done)
 
 	s := state{calls: map[string]request{}}
+	left := d.left
 
 	for {
 		select {
@@ -128,6 +135,12 @@ func (d *Desk) Run(ctx context.Context) {
 			return
 		case got := <-d.events:
 			s.hear(got)
+
+			if got.Type == "left" && left != nil {
+				close(left)
+
+				left = nil
+			}
 		case asked := <-d.requests:
 			s.answer(asked)
 		case id := <-d.gone:
@@ -260,10 +273,13 @@ func (d *Desk) Serve(ctx context.Context, id int, conn io.ReadWriter) error {
 		return ctx.Err()
 	}
 
-	if asked.Op == "call" {
-		// The Bridge reads the next command after it has answered the last one, so
-		// writing can take a while. The goroutine of Run must not wait for that.
-		go d.pass(asked)
+	caller := ctx
+
+	var cancel context.CancelFunc
+
+	if asked.Op == "call" && asked.Name == sendFilesOp {
+		caller, cancel = context.WithCancel(ctx)
+		defer cancel()
 	}
 
 	// The caller says nothing more, so the end of its side means that it is gone.
@@ -272,8 +288,17 @@ func (d *Desk) Serve(ctx context.Context, id int, conn io.ReadWriter) error {
 	go func() {
 		defer close(hungUp)
 
-		io.Copy(io.Discard, reader) //nolint:errcheck,gosec // An error is an end as well.
+		io.Copy(io.Discard, conn) //nolint:errcheck,gosec // An error is an end as well.
+
+		if cancel != nil {
+			cancel()
+		}
 	}()
+
+	if asked.Op == "call" {
+		// The Bridge takes another command only after the current one returns.
+		go d.pass(caller, asked)
+	}
 
 	var reply Reply
 
@@ -312,25 +337,26 @@ func (d *Desk) Serve(ctx context.Context, id int, conn io.ReadWriter) error {
 }
 
 // pass hands a call to the Bridge.
-func (d *Desk) pass(asked request) {
+func (d *Desk) pass(caller context.Context, asked request) {
 	id := strconv.Itoa(asked.id)
+	c := deskCommand{command: command{ID: id, Op: asked.Name, Args: asked.Args}, caller: caller}
 
-	line, err := sonic.ConfigStd.Marshal(command{ID: id, Op: asked.Name, Args: asked.Args})
-	if err == nil {
-		_, err = d.commands.Write(append(line, '\n'))
+	select {
+	case d.commands <- c:
+	case <-caller.Done():
+		return
+	case <-d.left:
+		return // Callers were told that the session left.
+	case <-d.done:
+		return
 	}
 
-	result := event{Type: "result", ID: id, OK: true}
-
-	switch {
-	case err != nil:
-		result = event{Type: "result", ID: id, Error: errDeskClosed.Error()}
-	case asked.Name != "activity" && asked.Name != "leave":
+	if asked.Name != "activity" && asked.Name != "leave" {
 		return // The Bridge answers.
 	}
 
 	select {
-	case d.events <- result:
+	case d.events <- event{Type: "result", ID: id, OK: true}:
 	case <-d.done:
 	}
 }
