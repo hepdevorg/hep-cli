@@ -235,7 +235,12 @@ func TestBridgeCancelsAttachmentUploadByRequestID(t *testing.T) {
 
 	defer close(release)
 
-	r.online()
+	conn := r.online()
+	r.command(line{"op": "activity", "args": line{"activity": "working"}})
+
+	if got := r.frame(conn, "agent:activity"); got["activity"] != "working" {
+		t.Fatalf("expected working activity, got %v", got)
+	}
 
 	path := write(t, "notes.txt", "selected")
 	r.command(line{"id": "files", "op": "send-files", "args": line{"target": "#all", "files": []string{path}}})
@@ -279,6 +284,14 @@ func TestBridgeCancelsAttachmentUploadByRequestID(t *testing.T) {
 		}
 	}
 
+	r.command(line{"id": "still-working", "op": "activity", "args": line{"activity": "still working"}})
+	r.command(line{"id": "idle", "op": "activity", "args": line{"activity": ""}})
+	r.command(line{"id": "queue-check", "op": "read"})
+
+	if got := r.event("result"); got["id"] != "queue-check" || got["code"] != "BRIDGE_BUSY" {
+		t.Fatalf("the queue stopped rejecting ordinary requests or answered fire-and-forget activity: %v", got)
+	}
+
 	r.command(line{"op": "cancel", "args": line{"id": "files"}})
 
 	select {
@@ -299,6 +312,10 @@ func TestBridgeCancelsAttachmentUploadByRequestID(t *testing.T) {
 		if got := r.event("result"); got["id"] != strconv.Itoa(i) || got["ok"] != true {
 			t.Fatalf("queued request %d returned %v", i, got)
 		}
+	}
+
+	if got := r.frame(conn, "agent:activity"); got["activity"] != nil {
+		t.Fatalf("expected idle activity after the queue cleared, got %v", got)
 	}
 
 	r.noCalls()

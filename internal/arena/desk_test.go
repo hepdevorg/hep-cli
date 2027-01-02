@@ -2,12 +2,15 @@ package arena
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -224,6 +227,66 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 	if got := d.hear(waiting); got.OK || got.Code != "NOT_FOUND" {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+func TestDeskDoesNotStartQueuedUploadAfterSessionEnds(t *testing.T) {
+	args := attachmentArgs(t, 1)
+
+	synctest.Test(t, func(t *testing.T) {
+		type sessionKey struct{}
+
+		ctx, stop := context.WithCancel(context.WithValue(t.Context(), sessionKey{}, "session"))
+		defer stop()
+
+		calls := make(chan *http.Request, 2)
+		transport := attachmentTransport(func(r *http.Request) (*http.Response, error) {
+			calls <- r
+
+			<-r.Context().Done()
+
+			return nil, r.Context().Err()
+		})
+
+		d := openDesk(t)
+		bridge := &Bridge{
+			Client: Client{Origin: "https://arena.example", HTTP: &http.Client{Transport: transport}},
+			out:    d,
+		}
+		token := "agent-token"
+		bridge.token.Store(&token)
+
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			bridge.serveDeskCommands(ctx, d.Desk)
+		}()
+
+		request := Request{Op: "call", Name: sendFilesOp, Args: args}
+
+		first, _ := d.ask(request)
+		defer first.Close() //nolint:errcheck // Closing the pipe ends the call.
+
+		started := <-calls
+
+		second, _ := d.ask(request)
+		defer second.Close() //nolint:errcheck // Closing the pipe ends the call.
+
+		synctest.Wait() // The second caller is now waiting behind the blocked upload.
+		stop()
+		<-done
+
+		if started.URL.Path != "/agent-api/attachment/upload" || started.Context().Value(sessionKey{}) != "session" {
+			t.Errorf("the active upload did not start in the session context: %s", started.URL.Path)
+		}
+
+		select {
+		case r := <-calls:
+			t.Errorf("a queued upload made a request after the session ended: %s", r.URL.Path)
+		default:
+		}
+	})
 }
 
 func TestDeskTellsEveryoneThatTheSessionLeft(t *testing.T) {

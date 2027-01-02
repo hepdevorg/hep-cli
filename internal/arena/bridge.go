@@ -635,9 +635,11 @@ type pendingUpload struct {
 	cancel context.CancelFunc
 }
 
-// readCommands handles cancellation and rejects overflow without waiting for
-// the serial command executor.
-func (b *Bridge) readCommands(ctx context.Context, in io.Reader, parsed chan<- jsonlCommand) {
+// readCommands handles cancellation, coalesces activity and rejects overflow
+// without waiting for the serial command executor.
+func (b *Bridge) readCommands(
+	ctx context.Context, in io.Reader, parsed chan<- jsonlCommand, activity chan *string,
+) {
 	defer close(parsed)
 
 	lines := bufio.NewScanner(in)
@@ -649,10 +651,26 @@ func (b *Bridge) readCommands(ctx context.Context, in io.Reader, parsed chan<- j
 		var c jsonlCommand
 		if err := sonic.ConfigStd.Unmarshal(lines.Bytes(), &c.command); err != nil {
 			c.malformed = true
-		} else if c.Op == "cancel" {
-			cancelUpload(c.Args, uploads[:])
+		} else {
+			switch c.Op {
+			case "cancel":
+				cancelUpload(c.Args, uploads[:])
 
-			continue
+				continue
+			case "activity":
+				if doing := parseActivity(c.Args); doing != nil {
+					// Only this goroutine fills the slot. The executor may
+					// already have taken the previous value.
+					select {
+					case <-activity:
+					default:
+					}
+
+					activity <- doing
+				}
+
+				continue
+			}
 		}
 
 		leaving := !c.malformed && c.Op == "leave"
@@ -726,20 +744,28 @@ func cancelUpload(raw json.RawMessage, uploads []pendingUpload) {
 // serveCommands answers the harness until it closes its end, which leaves.
 func (b *Bridge) serveCommands(ctx context.Context, in io.Reader) {
 	parsed := make(chan jsonlCommand, maxQueuedCommands)
-	go b.readCommands(ctx, in, parsed)
+	activity := make(chan *string, 1)
+
+	go b.readCommands(ctx, in, parsed, activity)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case doing := <-activity:
+			b.setActivity(ctx, doing)
 		case c, open := <-parsed:
 			switch {
-			case !open:
+			case !open || !c.malformed && c.Op == "leave":
+				select {
+				case doing := <-activity:
+					b.setActivity(ctx, doing)
+				default:
+				}
+
 				return
 			case c.malformed:
 				b.emitMalformedCommand()
-			case c.Op == "leave":
-				return
 			case c.cancel != nil:
 				//nolint:contextcheck // readCommands derives this from the same session context.
 				result := b.perform(c.ctx, c.command)
@@ -764,11 +790,20 @@ func (b *Bridge) serveDeskCommands(ctx context.Context, desk *Desk) {
 		case <-desk.done:
 			return
 		case c := <-desk.commands:
+			// A command can be ready to hand off when shutdown is already ready.
+			select {
+			case <-ctx.Done():
+				return
+			case <-desk.done:
+				return
+			default:
+			}
+
 			switch c.Op {
 			case "leave":
 				return
 			case sendFilesOp:
-				b.answerDeskUpload(ctx, c)
+				b.answerDeskUpload(ctx, c.caller, c.command)
 			default:
 				b.answer(ctx, c.command)
 			}
@@ -776,20 +811,26 @@ func (b *Bridge) serveDeskCommands(ctx context.Context, desk *Desk) {
 	}
 }
 
-func (b *Bridge) answerDeskUpload(ctx context.Context, c deskCommand) {
-	requestCtx, cancel := context.WithCancel(c.caller)
+func (b *Bridge) answerDeskUpload(ctx, caller context.Context, c command) {
+	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	stop := context.AfterFunc(ctx, cancel)
+	stop := context.AfterFunc(caller, cancel)
 	defer stop()
 
-	//nolint:contextcheck // The socket is the parent; AfterFunc also binds the request to the session.
-	b.answer(requestCtx, c.command)
+	// AfterFunc runs asynchronously even when the caller is already gone.
+	if caller.Err() != nil {
+		cancel()
+	}
+
+	b.answer(requestCtx, c)
 }
 
 func (b *Bridge) answer(ctx context.Context, c command) {
 	if c.Op == "activity" {
-		b.activity(ctx, c)
+		if doing := parseActivity(c.Args); doing != nil {
+			b.setActivity(ctx, doing)
+		}
 
 		return
 	}
@@ -839,17 +880,21 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 	return b.Client.agent(ctx, b.credentials(), op.method, op.path, c.Args)
 }
 
-// activity keeps what the session is doing and shows it.
-func (b *Bridge) activity(ctx context.Context, c command) {
+func parseActivity(raw json.RawMessage) *string {
 	var args struct {
 		Activity string `json:"activity"`
 	}
 
-	if sonic.ConfigStd.Unmarshal(c.Args, &args) != nil {
-		return
+	if sonic.ConfigStd.Unmarshal(raw, &args) != nil {
+		return nil
 	}
 
-	b.doing.Store(&args.Activity)
+	return &args.Activity
+}
+
+// setActivity keeps what the session is doing and shows it.
+func (b *Bridge) setActivity(ctx context.Context, doing *string) {
+	b.doing.Store(doing)
 	b.tellActivity(ctx)
 }
 
