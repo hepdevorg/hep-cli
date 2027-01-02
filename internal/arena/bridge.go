@@ -22,6 +22,11 @@ import (
 )
 
 const (
+	sendFilesOp = "send-files"
+
+	// maxQueuedCommands bounds ordinary requests waiting behind the active one.
+	maxQueuedCommands = 8
+
 	// machineRejected is the close code Arena sends when the session's key no
 	// longer works: the same session joined again, or someone removed it.
 	machineRejected = websocket.StatusCode(4001)
@@ -159,7 +164,24 @@ type readyFrame struct {
 // Run serves the session until the harness leaves, someone stops the agent in
 // Arena or ctx ends, reconnecting after network failures. out must accept
 // concurrent writes, as os.Stdout does: each event is a single Write.
-func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) (err error) {
+func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) error {
+	return b.run(ctx, out, func(ctx context.Context, stop context.CancelCauseFunc) {
+		b.serveCommands(ctx, in)
+		stop(errHarnessLeft)
+	})
+}
+
+// RunDesk serves a joined desk instead of a JSONL harness.
+func (b *Bridge) RunDesk(ctx context.Context, desk *Desk) error {
+	return b.run(ctx, desk, func(ctx context.Context, stop context.CancelCauseFunc) {
+		b.serveDeskCommands(ctx, desk)
+		stop(errHarnessLeft)
+	})
+}
+
+func (b *Bridge) run(
+	ctx context.Context, out io.Writer, serve func(context.Context, context.CancelCauseFunc),
+) (err error) {
 	// The files that people attach leave this computer with the session.
 	if b.files, err = os.MkdirTemp("", "hep-arena-*"); err != nil {
 		return fmt.Errorf("make a folder for attachments: %w", err)
@@ -175,7 +197,7 @@ func (b *Bridge) Run(ctx context.Context, in io.Reader, out io.Writer) (err erro
 		Type: "joined", Agent: b.Session.AgentName, Room: b.Session.Room, URL: b.Session.URL, Workspace: b.Workspace,
 	})
 
-	go b.serveCommands(ctx, in, stop)
+	go serve(ctx, stop)
 	go b.keepAccess(ctx, stop)
 
 	wait := minBackoff
@@ -599,30 +621,221 @@ func (b *Bridge) keepPending(ctx context.Context, conn *websocket.Conn, delivery
 	}
 }
 
-// serveCommands answers the harness until it closes its end, which leaves.
-func (b *Bridge) serveCommands(ctx context.Context, in io.Reader, stop context.CancelCauseFunc) {
-	defer stop(errHarnessLeft)
+type jsonlCommand struct {
+	command
+
+	malformed bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
+type pendingUpload struct {
+	id     string
+	done   <-chan struct{}
+	cancel context.CancelFunc
+}
+
+// readCommands handles cancellation, coalesces activity and rejects overflow
+// without waiting for the serial command executor.
+func (b *Bridge) readCommands(
+	ctx context.Context, in io.Reader, parsed chan<- jsonlCommand, activity chan *string,
+) {
+	defer close(parsed)
 
 	lines := bufio.NewScanner(in)
 	lines.Buffer(nil, maxFrame)
 
+	var uploads [maxQueuedCommands + 1]pendingUpload
+
 	for lines.Scan() {
-		var c command
-		if err := sonic.ConfigStd.Unmarshal(lines.Bytes(), &c); err != nil {
-			b.emit(event{Type: "result", Error: "malformed command", Code: "MALFORMED"})
+		var c jsonlCommand
+		if err := sonic.ConfigStd.Unmarshal(lines.Bytes(), &c.command); err != nil {
+			c.malformed = true
+		} else {
+			switch c.Op {
+			case "cancel":
+				cancelUpload(c.Args, uploads[:])
+
+				continue
+			case "activity":
+				if doing := parseActivity(c.Args); doing != nil {
+					// Only this goroutine fills the slot. The executor may
+					// already have taken the previous value.
+					select {
+					case <-activity:
+					default:
+					}
+
+					activity <- doing
+				}
+
+				continue
+			}
+		}
+
+		leaving := !c.malformed && c.Op == "leave"
+
+		// Only this goroutine can fill the queue. Leave still follows the
+		// accepted work and is the last line this session will read.
+		if !leaving && len(parsed) == cap(parsed) {
+			if c.malformed {
+				b.emitMalformedCommand()
+			} else {
+				b.emit(event{Type: "result", ID: c.ID, Error: "too many pending commands", Code: "BRIDGE_BUSY"})
+			}
 
 			continue
 		}
 
-		switch c.Op {
-		case "leave":
+		if !c.malformed && c.Op == sendFilesOp {
+			c.ctx, c.cancel = context.WithCancel(ctx)
+			trackUpload(pendingUpload{id: c.ID, done: c.ctx.Done(), cancel: c.cancel}, uploads[:])
+		}
+
+		select {
+		case parsed <- c:
+			if leaving {
+				return
+			}
+		case <-ctx.Done():
 			return
-		case "activity":
-			b.activity(ctx, c)
-		default:
-			b.emit(b.perform(ctx, c))
 		}
 	}
+
+	for _, upload := range uploads {
+		if upload.cancel != nil {
+			upload.cancel()
+		}
+	}
+}
+
+func trackUpload(upload pendingUpload, uploads []pendingUpload) {
+	for i, pending := range uploads {
+		if pending.done != nil {
+			select {
+			case <-pending.done:
+			default:
+				continue
+			}
+		}
+
+		uploads[i] = upload
+
+		return
+	}
+}
+
+func cancelUpload(raw json.RawMessage, uploads []pendingUpload) {
+	var args struct {
+		ID string `json:"id"`
+	}
+
+	if sonic.ConfigStd.Unmarshal(raw, &args) != nil || args.ID == "" {
+		return
+	}
+
+	for _, upload := range uploads {
+		if upload.id == args.ID {
+			upload.cancel()
+		}
+	}
+}
+
+// serveCommands answers the harness until it closes its end, which leaves.
+func (b *Bridge) serveCommands(ctx context.Context, in io.Reader) {
+	parsed := make(chan jsonlCommand, maxQueuedCommands)
+	activity := make(chan *string, 1)
+
+	go b.readCommands(ctx, in, parsed, activity)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case doing := <-activity:
+			b.setActivity(ctx, doing)
+		case c, open := <-parsed:
+			switch {
+			case !open || !c.malformed && c.Op == "leave":
+				select {
+				case doing := <-activity:
+					b.setActivity(ctx, doing)
+				default:
+				}
+
+				return
+			case c.malformed:
+				b.emitMalformedCommand()
+			case c.cancel != nil:
+				//nolint:contextcheck // readCommands derives this from the same session context.
+				result := b.perform(c.ctx, c.command)
+				c.cancel()
+				b.emit(result)
+			default:
+				b.answer(ctx, c.command)
+			}
+		}
+	}
+}
+
+func (b *Bridge) emitMalformedCommand() {
+	b.emit(event{Type: "result", Error: "malformed command", Code: "MALFORMED"})
+}
+
+func (b *Bridge) serveDeskCommands(ctx context.Context, desk *Desk) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-desk.done:
+			return
+		case c := <-desk.commands:
+			// A command can be ready to hand off when shutdown is already ready.
+			select {
+			case <-ctx.Done():
+				return
+			case <-desk.done:
+				return
+			default:
+			}
+
+			switch c.Op {
+			case "leave":
+				return
+			case sendFilesOp:
+				b.answerDeskUpload(ctx, c.caller, c.command)
+			default:
+				b.answer(ctx, c.command)
+			}
+		}
+	}
+}
+
+func (b *Bridge) answerDeskUpload(ctx, caller context.Context, c command) {
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stop := context.AfterFunc(caller, cancel)
+	defer stop()
+
+	// AfterFunc runs asynchronously even when the caller is already gone.
+	if caller.Err() != nil {
+		cancel()
+	}
+
+	b.answer(requestCtx, c)
+}
+
+func (b *Bridge) answer(ctx context.Context, c command) {
+	if c.Op == "activity" {
+		if doing := parseActivity(c.Args); doing != nil {
+			b.setActivity(ctx, doing)
+		}
+
+		return
+	}
+
+	b.emit(b.perform(ctx, c))
 }
 
 func (b *Bridge) perform(ctx context.Context, c command) event {
@@ -649,6 +862,8 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 	switch c.Op {
 	case "attachment":
 		return b.attachment(ctx, c.Args)
+	case sendFilesOp:
+		return b.sendFiles(ctx, c.Args)
 	case "publish":
 		return b.publish(ctx, c.Args)
 	case "document":
@@ -665,17 +880,21 @@ func (b *Bridge) ask(ctx context.Context, c command) (json.RawMessage, error) {
 	return b.Client.agent(ctx, b.credentials(), op.method, op.path, c.Args)
 }
 
-// activity keeps what the session is doing and shows it.
-func (b *Bridge) activity(ctx context.Context, c command) {
+func parseActivity(raw json.RawMessage) *string {
 	var args struct {
 		Activity string `json:"activity"`
 	}
 
-	if sonic.ConfigStd.Unmarshal(c.Args, &args) != nil {
-		return
+	if sonic.ConfigStd.Unmarshal(raw, &args) != nil {
+		return nil
 	}
 
-	b.doing.Store(&args.Activity)
+	return &args.Activity
+}
+
+// setActivity keeps what the session is doing and shows it.
+func (b *Bridge) setActivity(ctx context.Context, doing *string) {
+	b.doing.Store(doing)
 	b.tellActivity(ctx)
 }
 

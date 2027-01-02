@@ -2,13 +2,15 @@ package arena
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
-	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -19,15 +21,15 @@ type desk struct {
 	*Desk
 
 	t        *testing.T
-	commands *bufio.Reader
+	commands <-chan deskCommand
 	next     atomic.Int64
 }
 
 func openDesk(t *testing.T) *desk {
 	t.Helper()
 
-	in, commands := io.Pipe()
-	d := &desk{Desk: NewDesk(commands), t: t, commands: bufio.NewReader(in)}
+	server := NewDesk()
+	d := &desk{Desk: server, t: t, commands: server.commands}
 
 	go d.Run(t.Context())
 
@@ -196,14 +198,9 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 
 	_, slow := d.ask(Request{Op: "call", Name: "read", Args: json.RawMessage(`{"target":"#all"}`)})
 
-	line, err := d.commands.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var first command
-	if err = sonic.ConfigStd.Unmarshal(line, &first); err != nil || first.Op != "read" {
-		t.Fatalf("command %s: %v", line, err)
+	first := <-d.commands
+	if first.Op != "read" {
+		t.Fatalf("command %+v", first)
 	}
 
 	_, waiting := d.ask(Request{Op: "call", Name: "send"})
@@ -220,13 +217,9 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 
-	if line, err = d.commands.ReadBytes('\n'); err != nil {
-		t.Fatal(err)
-	}
-
-	var second command
-	if err = sonic.ConfigStd.Unmarshal(line, &second); err != nil || second.Op != "send" {
-		t.Fatalf("command %s: %v", line, err)
+	second := <-d.commands
+	if second.Op != "send" {
+		t.Fatalf("command %+v", second)
 	}
 
 	d.tell(event{Type: "result", ID: second.ID, Error: "no such room", Code: "NOT_FOUND"})
@@ -234,6 +227,66 @@ func TestDeskAnswersWhileACallTakesLong(t *testing.T) {
 	if got := d.hear(waiting); got.OK || got.Code != "NOT_FOUND" {
 		t.Fatalf("got %+v", got)
 	}
+}
+
+func TestDeskDoesNotStartQueuedUploadAfterSessionEnds(t *testing.T) {
+	args := attachmentArgs(t, 1)
+
+	synctest.Test(t, func(t *testing.T) {
+		type sessionKey struct{}
+
+		ctx, stop := context.WithCancel(context.WithValue(t.Context(), sessionKey{}, "session"))
+		defer stop()
+
+		calls := make(chan *http.Request, 2)
+		transport := attachmentTransport(func(r *http.Request) (*http.Response, error) {
+			calls <- r
+
+			<-r.Context().Done()
+
+			return nil, r.Context().Err()
+		})
+
+		d := openDesk(t)
+		bridge := &Bridge{
+			Client: Client{Origin: "https://arena.example", HTTP: &http.Client{Transport: transport}},
+			out:    d,
+		}
+		token := "agent-token"
+		bridge.token.Store(&token)
+
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			bridge.serveDeskCommands(ctx, d.Desk)
+		}()
+
+		request := Request{Op: "call", Name: sendFilesOp, Args: args}
+
+		first, _ := d.ask(request)
+		defer first.Close() //nolint:errcheck // Closing the pipe ends the call.
+
+		started := <-calls
+
+		second, _ := d.ask(request)
+		defer second.Close() //nolint:errcheck // Closing the pipe ends the call.
+
+		synctest.Wait() // The second caller is now waiting behind the blocked upload.
+		stop()
+		<-done
+
+		if started.URL.Path != "/agent-api/attachment/upload" || started.Context().Value(sessionKey{}) != "session" {
+			t.Errorf("the active upload did not start in the session context: %s", started.URL.Path)
+		}
+
+		select {
+		case r := <-calls:
+			t.Errorf("a queued upload made a request after the session ended: %s", r.URL.Path)
+		default:
+		}
+	})
 }
 
 func TestDeskTellsEveryoneThatTheSessionLeft(t *testing.T) {
